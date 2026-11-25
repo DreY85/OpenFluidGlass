@@ -77,7 +77,7 @@ namespace
 	std::atomic<int> g_outlineLightSize{ 1 };	// FluidGlassTextOutlineSizeLight / 100: its width in pixels, 1 or 2
 	std::atomic<int> g_engraved{};
 	bool g_observePane{}; // settings worker only
-	std::atomic<bool> g_explorerFill{ true };	// FluidGlassExplorerFill: paint a folder window's blank surface black
+	std::atomic<bool> g_explorerFill{ true };	// FluidGlassExplorerFill: paint a folder window's blank surface black, hold a passing light colour on its tree
 	// FluidGlassTextColorDark and FluidGlassTextColorLight: the user's colour for the item and navigation pane text,
 	// 0x01000000 | COLORREF, or 0 for the system's own colour. Index 1 is light mode.
 	std::atomic<DWORD> g_textColor[2]{};
@@ -1017,6 +1017,26 @@ namespace
 					t_work[c] = Engraving::Edge(neighbour, t_shape[c], strength);
 				}
 			}
+			else if (mode == 7)
+			{
+				// Rim: the same exposed edge from all eight neighbours, the diagonal ones at 150/256, so every side of
+				// the letters gets it.
+				for (int y = 0; y < ch; ++y)
+					for (int x = 0; x < cw; ++x)
+					{
+						int neighbour = 0;
+						for (int dy = -1; dy <= 1; ++dy)
+							for (int dx = -1; dx <= 1; ++dx)
+							{
+								const int sx = x + dx, sy = y + dy;
+								if ((!dx && !dy) || sx < 0 || sy < 0 || sx >= cw || sy >= ch) continue;
+								const int covered = t_shape[static_cast<size_t>(sy) * cw + sx];
+								neighbour = std::max(neighbour, dx && dy ? covered * 150 >> 8 : covered);
+							}
+						const size_t c = static_cast<size_t>(y) * cw + x;
+						t_work[c] = Engraving::Edge(neighbour, t_shape[c], strength);
+					}
+			}
 			else if (mode == 3)
 			{
 				// Outline: the letters grown by size pixels with a round, anti-aliased edge and no blur, like an outside
@@ -1070,7 +1090,7 @@ namespace
 			const int kind = mode == 1 && ink != RGB(255, 255, 255) ? 4 : mode;
 			const unsigned bit = 1u << kind;
 			if (!(s_logged.fetch_or(bit) & bit))
-				Log(kind == 5 ? L"text engraving: first lower edge drawn" : kind == 4 ? L"text glow: first glow drawn" : kind == 3 ? L"text outline: first outline drawn" : kind == 1 ? L"grey text: first halo drawn" : L"grey text: first frosted patch drawn");
+				Log(kind == 7 ? L"text engraving: first rim drawn" : kind == 5 ? L"text engraving: first lower edge drawn" : kind == 4 ? L"text glow: first glow drawn" : kind == 3 ? L"text outline: first outline drawn" : kind == 1 ? L"grey text: first halo drawn" : L"grey text: first frosted patch drawn");
 		}
 
 		const RECT place{ rect.left - Pad + cx, rect.top - Pad + cy, rect.left - Pad + cx + cw, rect.top - Pad + cy + ch };
@@ -1146,11 +1166,22 @@ namespace
 				TextEffect effects[2]{};
 				int effectCount = 0;
 				// Engraved text in light mode: a one-pixel edge under the letters, white under dark ink.
-				if (engraved == 2 && known && (replaced || header || IsPlainText(color, light)))
+				if (engraved >= 2 && known && (replaced || header || IsPlainText(color, light)))
 				{
 					const bool dark = Engraving::LightEdge(GetRValue(color), GetGValue(color), GetBValue(color));
-					effects[effectCount++] = { 6, Engraving::UpperStrength(dark), 1, RGB(0, 0, 0) };
-					effects[effectCount++] = { 5, Engraving::LowerStrength(dark, light), 1, RGB(255, 255, 255) };
+					if (engraved == 3)
+					{
+						// Etched with a rim: the rim goes lowest, light around dark ink and a shadow around light ink. Over it
+						// stays the one edge of the cut that differs from the rim, the shadow above or the light below.
+						effects[effectCount++] = { 7, Engraving::RingStrength(dark), 1, dark ? RGB(255, 255, 255) : RGB(0, 0, 0) };
+						effects[effectCount++] = dark ? TextEffect{ 6, Engraving::UpperStrength(dark), 1, RGB(0, 0, 0) }
+							: TextEffect{ 5, Engraving::LowerStrength(dark, light), 1, RGB(255, 255, 255) };
+					}
+					else
+					{
+						effects[effectCount++] = { 6, Engraving::UpperStrength(dark), 1, RGB(0, 0, 0) };
+						effects[effectCount++] = { 5, Engraving::LowerStrength(dark, light), 1, RGB(255, 255, 255) };
+					}
 				}
 				else if (engraved && light && known && (replaced || header || IsPlainText(color, true)))
 				{
@@ -1276,6 +1307,98 @@ namespace
 		return result;
 	}
 
+	// A wallpaper change sends WM_SETTINGCHANGE "WindowsThemeElement". About 330 ms later the navigation pane's tree
+	// is given a light background (white in light mode, the theme's grey in dark mode), and 20-150 ms after that it
+	// is set back to black. The tree paints once in between, so the glass flashes white over the whole pane. While
+	// the tree is black, a change to another colour is held back for a moment. If black comes back first, the change
+	// is dropped and nothing paints. A colour that stays is applied when the hold ends, so a real change still lands.
+	// Reads return the held colour, so whoever restores black still sees the colour it has to replace.
+	constexpr UINT_PTR kTreeId = 0x46474254;	// 'FGBT', the subclass and its hold timer
+	constexpr wchar_t kTreeHeld[] = L"FluidGlassTreeHeld";	// the colour held back, never 0 because black is not held
+	constexpr UINT kTreeHoldMs = 600;
+
+	COLORREF TreeHeld(HWND tree)
+	{
+		return static_cast<COLORREF>(reinterpret_cast<ULONG_PTR>(GetPropW(tree, kTreeHeld)));
+	}
+
+	LRESULT CALLBACK TreeProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
+	{
+		switch (message)
+		{
+		case TVM_SETBKCOLOR:
+		{
+			const auto wanted = static_cast<COLORREF>(lParam);
+			if (const COLORREF held = TreeHeld(window))
+			{
+				if (wanted == RGB(0, 0, 0))
+				{
+					KillTimer(window, kTreeId);
+					RemovePropW(window, kTreeHeld);
+#ifdef FLUIDGLASS_LOGS
+					wchar_t line[64];
+					swprintf_s(line, L"tree %p kept black, dropped %06lX", window, static_cast<unsigned long>(held));
+					Log(line);
+#endif
+				}
+				else SetPropW(window, kTreeHeld, reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(wanted)));
+				return held;
+			}
+			if (wanted != RGB(0, 0, 0) && g_enabled && g_explorerFill &&
+				static_cast<COLORREF>(DefSubclassProc(window, TVM_GETBKCOLOR, 0, 0)) == RGB(0, 0, 0) && SetTimer(window, kTreeId, kTreeHoldMs, nullptr))
+			{
+				SetPropW(window, kTreeHeld, reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(wanted)));
+#ifdef FLUIDGLASS_LOGS
+				wchar_t line[48];
+				swprintf_s(line, L"tree %p held %06lX", window, static_cast<unsigned long>(wanted));
+				Log(line);
+#endif
+				return RGB(0, 0, 0);
+			}
+			break;
+		}
+		case TVM_GETBKCOLOR:
+			if (const COLORREF held = TreeHeld(window)) return held;
+			break;
+		case WM_TIMER:
+			if (wParam != kTreeId) break;
+			KillTimer(window, kTreeId);
+			if (const COLORREF held = TreeHeld(window))
+			{
+				RemovePropW(window, kTreeHeld);
+				DefSubclassProc(window, TVM_SETBKCOLOR, 0, static_cast<LPARAM>(held));
+#ifdef FLUIDGLASS_LOGS
+				wchar_t line[48];
+				swprintf_s(line, L"tree %p applied %06lX", window, static_cast<unsigned long>(held));
+				Log(line);
+#endif
+			}
+			return 0;
+		case WM_NCDESTROY:
+			KillTimer(window, kTreeId);
+			RemovePropW(window, kTreeHeld);
+			RemoveWindowSubclass(window, TreeProc, id);
+			break;
+		}
+		return DefSubclassProc(window, message, wParam, lParam);
+	}
+
+	// Only on the tree's own thread: a subclass set from another thread does not take.
+	void WatchTree(HWND window)
+	{
+		wchar_t name[32]{};
+		DWORD_PTR data{};
+		if (GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId() || !GetClassNameW(window, name, ARRAYSIZE(name)) ||
+			wcscmp(name, L"SysTreeView32") || GetWindowSubclass(window, TreeProc, kTreeId, &data)) return;
+		SetWindowSubclass(window, TreeProc, kTreeId, 0);
+	}
+
+	BOOL CALLBACK WatchTreeChild(HWND window, LPARAM)
+	{
+		WatchTree(window);
+		return TRUE;
+	}
+
 	// Runs on the window's own thread, from the in-context create event. A window that was open before we loaded is
 	// watched from the first part it creates, a new one from its creation.
 	void WatchFill(HWND root, bool created)
@@ -1286,6 +1409,8 @@ namespace
 		{
 			if (!SetWindowSubclass(root, FillProc, kFillId, 0)) return;
 			if (IsIconic(root)) SetPropW(root, kFillMinimized, reinterpret_cast<HANDLE>(1));
+			// A window open before we loaded already has its navigation tree.
+			EnumChildWindows(root, WatchTreeChild, 0);
 		}
 		// A new folder window creates its parts before its own create event arrives, so the first event seen is
 		// often a part's. A window not shown yet is still opening: arm it from that first sight.
@@ -1306,6 +1431,7 @@ namespace
 		wchar_t name[32]{};
 		if (!root || !GetClassNameW(root, name, ARRAYSIZE(name)) || wcscmp(name, L"CabinetWClass")) return;
 		WatchFill(root, window == root);
+		if (window != root) WatchTree(window);
 		DWM_SYSTEMBACKDROP_TYPE backdrop{};
 		if (SUCCEEDED(DwmGetWindowAttribute(root, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop))) && backdrop >= DWMSBT_MAINWINDOW) return;
 		backdrop = DWMSBT_MAINWINDOW;
@@ -1678,7 +1804,7 @@ namespace
 			return value;
 		};
 		const DWORD textStyle = g_inExplorer && !highContrast ? readDword(L"FluidGlassEngravedText", 0) : 0;
-		const int engraved = textStyle == 2 ? 2 : textStyle != 0 ? 1 : 0;
+		const int engraved = textStyle == 2 || textStyle == 3 ? static_cast<int>(textStyle) : textStyle != 0 ? 1 : 0;
 		const DWORD glowStrength = std::min<DWORD>(readDword(L"FluidGlassTextGlow", 0), 100);
 		const DWORD glowSize = std::clamp<DWORD>((std::min<DWORD>(readDword(L"FluidGlassTextGlowSize", 400), 100000) + 50) / 100, 1, 10);
 		const DWORD outlineStrength = std::min<DWORD>(readDword(L"FluidGlassTextOutline", 0), 100);
@@ -1907,19 +2033,20 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, void*)
 	g_inExplorer = file && !_wcsicmp(file + 1, L"explorer.exe");
 	// Another app's dialog keeps the DLL only when the user asked for it. Refusing the load leaves nothing behind.
 	if (!g_inExplorer && !ReadSwitch(L"FluidGlassDialogs", 0)) return FALSE;
-	// One copy per process: a second load (the host started again, or the shell after the host) is refused,
+	// One copy per process: a second load (the host started again, or the shell after the host) starts nothing,
 	// so only the first copy's hooks run.
 	swprintf_s(name, L"Local\\FluidGlassItemGlass%lu", GetCurrentProcessId());
 	const HANDLE once = CreateMutexW(nullptr, FALSE, name);
-	if (!once || GetLastError() == ERROR_ALREADY_EXISTS)
-	{
-		if (once) CloseHandle(once);
-		return FALSE;
-	}
-	// The hooks point into this copy for the life of the process, so it must never unload.
+	const bool first = once && GetLastError() != ERROR_ALREADY_EXISTS;
+	if (!first && once) CloseHandle(once);
+	// Every copy that stays must never unload: the first because its hooks point into it for the life of the process,
+	// a second because unloading it crashed. Refusing a second copy with FALSE made the loader unload it at once, and
+	// its CRT then freed memory through a heap it had already closed (RtlFreeHeap with a null heap, caught by the
+	// loader, a WER dump and a frozen explorer for seconds). A second copy now stays loaded and does nothing.
 	HMODULE pinned{};
 	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&DllMain), &pinned);
 	DisableThreadLibraryCalls(module);
+	if (!first) return TRUE;
 	g_module = module;
 	if (const HANDLE thread = CreateThread(nullptr, 0, Run, nullptr, 0, nullptr)) CloseHandle(thread);
 	return TRUE;

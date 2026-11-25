@@ -131,7 +131,11 @@ namespace
 		ULONG64 threadAt{}, follow{}, part[6]{}, mark{};
 		int follows{}, timer{}, glide{}, changed{}, other{};
 		// Why a pill was placed again: it was hidden, it was elsewhere, or another window sat between it and the one it goes under.
-		int placeHidden{}, placeMoved{}, placeOrder{};
+		int placeMinimized{}, placeHidden{}, placeMoved{}, placeOrder{};
+		// Pills another program minimized or maximized: put back at once by PillProc, or refused by PillHook.
+		int putBackMinimized{}, putBackMaximized{}, refused{};
+		HWND putBackForeground{};
+		DWORD putBackPid{};
 		HWND between{};
 		UINT betweenPill{};
 		UINT otherIds[8]{};
@@ -178,7 +182,7 @@ namespace
 		for (int index = 0; index < 8 && s.otherCounts[index] && length > 0; ++index)
 			length += swprintf_s(line + length, std::size(line) - length, L" %04X:%d", s.otherIds[index], s.otherCounts[index]);
 		Log(line);
-		if (s.placeHidden || s.placeMoved || s.placeOrder)
+		if (s.placeMinimized || s.placeHidden || s.placeMoved || s.placeOrder)
 		{
 			wchar_t name[64]{}, title[64]{};
 			DWORD pid{};
@@ -188,9 +192,21 @@ namespace
 				GetWindowTextW(s.between, title, 64);
 				GetWindowThreadProcessId(s.between, &pid);
 			}
-			swprintf_s(line, L"pills placed again: hidden %d, moved %d, out of order %d; last in between, above pill %u: %p class \"%s\" title \"%s\" pid %lu topmost %d",
-				s.placeHidden, s.placeMoved, s.placeOrder, s.betweenPill, s.between, name, title, pid,
+			swprintf_s(line, L"pills placed again: minimized or maximized %d, hidden %d, moved %d, out of order %d; last in between, above pill %u: %p class \"%s\" title \"%s\" pid %lu topmost %d",
+				s.placeMinimized, s.placeHidden, s.placeMoved, s.placeOrder, s.betweenPill, s.between, name, title, pid,
 				s.between ? (GetWindowLongW(s.between, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 : -1);
+			Log(line);
+		}
+		if (s.putBackMinimized || s.putBackMaximized || s.refused)
+		{
+			wchar_t name[64]{}, title[64]{};
+			if (s.putBackForeground)
+			{
+				GetClassNameW(s.putBackForeground, name, 64);
+				GetWindowTextW(s.putBackForeground, title, 64);
+			}
+			swprintf_s(line, L"pills minimized or maximized from outside: put back at once %d minimized, %d maximized, refused %d; foreground at the last one %p class \"%s\" title \"%s\" pid %lu",
+				s.putBackMinimized, s.putBackMaximized, s.refused, s.putBackForeground, name, title, s.putBackPid);
 			Log(line);
 		}
 		s = {};
@@ -336,13 +352,29 @@ namespace
 	}
 
 	// File Explorer's item glass (itemglass.cpp) goes into each explorer once, from a copy like the TAP's, so an
-	// update can replace itemglass.dll while explorer holds the copy. The DLL refuses a second load by itself.
+	// update can replace itemglass.dll while explorer holds the copy. A second copy in the same explorer starts nothing.
 	DWORD g_itemGlassPid{};
+
+	// True when an item glass already runs in that explorer. Explorer usually loads itemglass.dll by itself as a
+	// folder extension before the TAP attaches, and that copy holds this mutex (see DllMain in itemglass.cpp).
+	bool ItemGlassRuns(DWORD pid)
+	{
+		wchar_t name[64];
+		swprintf_s(name, L"Local\\FluidGlassItemGlass%lu", pid);
+		if (const HANDLE running = OpenMutexW(SYNCHRONIZE, FALSE, name))
+		{
+			CloseHandle(running);
+			return true;
+		}
+		return GetLastError() == ERROR_ACCESS_DENIED;
+	}
 
 	void LoadItemGlass(DWORD pid)
 	{
 		if (!pid || pid == g_itemGlassPid) return;
 		g_itemGlassPid = pid;
+		// A second copy would only be refused and stay loaded for nothing.
+		if (ItemGlassRuns(pid)) { Log(L"item glass already runs in explorer"); return; }
 		wchar_t folder[MAX_PATH], tap[MAX_PATH], source[MAX_PATH], copy[MAX_PATH];
 		HostFolder(folder);
 		swprintf_s(source, L"%sitemglass.dll", folder);
@@ -1012,12 +1044,18 @@ namespace
 				motion.frequency = SpringFrequency;
 				motion.damping = SpringDamping;
 			}
+			// Another program can minimize a pill (or maximize it), and SetWindowPos does not undo either: the pill stayed
+			// away, or stub-sized, while the host retried every frame. PillProc puts it back at once. This check stays as
+			// the fallback, and restores it without taking the focus.
+			const bool minimized = IsIconic(pill) || IsZoomed(pill);
+			if (minimized) ShowWindow(pill, SW_SHOWNOACTIVATE);
 			RECT current{};
 			GetWindowRect(pill, &current);
-			const bool hidden = !IsWindowVisible(pill), moved = !EqualRect(&current, &want);
+			const bool hidden = !IsWindowVisible(pill), moved = minimized || !EqualRect(&current, &want);
 			const HWND between = hidden || moved || GetTickCount64() < g_orderRetryAt[index] ? above : ShownAbove(pill, want, above);
 #ifdef FLUIDGLASS_LOGS
-			if (hidden) ++g_wakeStats.placeHidden;
+			if (minimized) ++g_wakeStats.placeMinimized;
+			else if (hidden) ++g_wakeStats.placeHidden;
 			else if (moved) ++g_wakeStats.placeMoved;
 			else if (between != above)
 			{
@@ -1083,6 +1121,70 @@ namespace
 		return DefWindowProcW(window, message, wParam, lParam);
 	}
 
+	constexpr UINT PillReturn = WM_APP + 2;	// posted by a pill to itself after another program minimized or maximized it
+
+	bool IsPill(HWND window)
+	{
+		return window && std::find(std::begin(g_pills), std::end(g_pills), window) != std::end(g_pills);
+	}
+
+	// A pill is an ordinary window, so any program can minimize or maximize it, and Windows has no style that forbids
+	// it. The real taskbar is only spared by the shell. So a pill never stays away: what runs on this thread is refused
+	// by PillHook, and the rest (a direct ShowWindow, SetWindowPlacement or CloseWindow from another program, which runs
+	// on that program's thread) is undone from here before the next frame. Follow keeps its own check as a fallback.
+	LRESULT CALLBACK PillProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+	{
+		switch (message)
+		{
+		case WM_SIZE:
+			if ((wParam == SIZE_MINIMIZED || wParam == SIZE_MAXIMIZED) && IsPill(window))
+			{
+#ifdef FLUIDGLASS_LOGS
+				++(wParam == SIZE_MINIMIZED ? g_wakeStats.putBackMinimized : g_wakeStats.putBackMaximized);
+				g_wakeStats.putBackForeground = GetForegroundWindow();
+				GetWindowThreadProcessId(g_wakeStats.putBackForeground, &g_wakeStats.putBackPid);
+#endif
+				// Not here: the minimize is still under way. Posted, it runs right after.
+				PostMessageW(window, PillReturn, 0, 0);
+			}
+			break;
+		case PillReturn:
+			if (IsIconic(window) || IsZoomed(window))
+			{
+				ShowWindow(window, SW_SHOWNOACTIVATE);
+				Follow();
+			}
+			return 0;
+		}
+		return DefWindowProcW(window, message, wParam, lParam);
+	}
+
+	HHOOK g_pillHook{};
+
+	// A thread hook sees the minimize and maximize requests that run on this thread (a posted SC_MINIMIZE,
+	// ShowWindowAsync, SW_FORCEMINIMIZE) and refuses them for the pills.
+	LRESULT CALLBACK PillHook(int code, WPARAM wParam, LPARAM lParam)
+	{
+		if (code == HCBT_MINMAX && IsPill(reinterpret_cast<HWND>(wParam)))
+		{
+			switch (LOWORD(lParam))
+			{
+			case SW_SHOWMINIMIZED:
+			case SW_MAXIMIZE:
+			case SW_MINIMIZE:
+			case SW_SHOWMINNOACTIVE:
+			case SW_FORCEMINIMIZE:
+#ifdef FLUIDGLASS_LOGS
+				++g_wakeStats.refused;
+				g_wakeStats.putBackForeground = GetForegroundWindow();
+				GetWindowThreadProcessId(g_wakeStats.putBackForeground, &g_wakeStats.putBackPid);
+#endif
+				return 1;
+			}
+		}
+		return CallNextHookEx(g_pillHook, code, wParam, lParam);
+	}
+
 	HWND MakePill(HINSTANCE instance)
 	{
 		const HWND window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"FluidGlassTaskbarPill", L"", WS_POPUP,
@@ -1132,13 +1234,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int)
 	g_host = CreateWindowExW(WS_EX_TOOLWINDOW, PillHostClass, L"Fluid Glass taskbar", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, instance, nullptr);
 
 	WNDCLASSW pillType{};
-	pillType.lpfnWndProc = DefWindowProcW;
+	pillType.lpfnWndProc = PillProc;	// the nudge window shares the class, PillProc leaves it to DefWindowProcW
 	pillType.hInstance = instance;
 	pillType.lpszClassName = L"FluidGlassTaskbarPill";
 	// Black is fully transparent under the accent, so only the glass shows.
 	pillType.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
 	RegisterClassW(&pillType);
 	for (auto& pill : g_pills) pill = MakePill(instance);
+	g_pillHook = SetWindowsHookExW(WH_CBT, PillHook, nullptr, GetCurrentThreadId());
 	g_nudge = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, L"FluidGlassTaskbarPill", L"Fluid Glass taskbar", WS_POPUP,
 		-32000, -32000, 1, 1, nullptr, nullptr, instance, nullptr);
 	SetLayeredWindowAttributes(g_nudge, 0, 0, LWA_ALPHA);
@@ -1157,6 +1260,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int)
 #endif
 		DispatchMessageW(&message);
 	}
+	if (g_pillHook) UnhookWindowsHookEx(g_pillHook);
 	EndNudge();
 	ReleaseTap();
 	Disconnect();

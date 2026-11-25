@@ -3,6 +3,7 @@
 #include "UiControls.hpp"
 #include "DwmSettings.hpp"
 #include <wx/clipbrd.h>
+#include <wx/tooltip.h>
 
 // Fluid Glass tab: refraction settings for the Direct3D renderer.
 // Unlike the other tabs these values are live. Every change is written to HKCU and DWM reloads at once,
@@ -45,7 +46,7 @@ namespace OpenGlass
 			{ L"Blur", {
 				{ L"FluidGlassSoftness", L"Blur radius:", L"Blur of the backdrop seen through the glass. 0 is perfectly clear.", L"Softness", 0.f, 20.f, 0.5f, 1.5f, L"px" },
 				{ L"FluidGlassClarity", L"Clarity:", L"How much clear view, softened by the radius above, shows over the heavy blur.", L"Clarity", 0.f, 1.f, 0.01f, 0.75f, L"" },
-				{ L"FluidGlassGrain", L"Grain:", L"A fine static noise over the glass, like frosted or sandblasted glass. Light mode has its own value below. 0 turns it off.", L"Grain", 0.f, 1.f, 0.05f, 0.f, L"" },
+				{ L"FluidGlassGrain", L"Grain in dark mode:", L"A fine static noise over the glass, like frosted or sandblasted glass, while apps use dark mode. Light mode has its own value below. 0 turns it off.", L"Grain", 0.f, 1.f, 0.05f, 0.f, L"" },
 				{ L"FluidGlassGrainLight", L"Grain in light mode:", L"The grain while apps use light mode. 0 turns it off.", L"GrainLight", 0.f, 1.f, 0.05f, 0.f, L"" },
 			} },
 			{ L"Color", {
@@ -264,20 +265,64 @@ namespace OpenGlass
 		engrave->Append(L"Standard");
 		engrave->Append(L"Engraved");
 		engrave->Append(L"Etched");
+		engrave->Append(L"Etched with rim");
 		engrave->SetName(L"File Explorer text style");
-		engrave->SetToolTip(L"Engraved adds a single edge. Etched adds a fine upper shadow and a lower reflection while keeping your text colour. Standard uses the individual halo, glow and outline settings.");
+		engrave->SetToolTip(L"Engraved adds a single edge. Etched adds a fine upper shadow and a lower reflection while keeping your text colour. Etched with rim also sets a one pixel rim all around the letters, a shadow around light text and a light edge around dark text. Standard uses the individual halo, glow and outline settings.");
 		generalGroup->Add(engrave, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
 
 		wxChoice* profile{};
 		{
 			wxBoxSizer* row = new wxBoxSizer(wxHORIZONTAL);
-			row->Add(new wxStaticText(panel, wxID_ANY, L"Bezel shape:", wxDefaultPosition, FromDIP(wxSize(160, -1))), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 5);
+			row->Add(new wxStaticText(panel, wxID_ANY, L"Bezel shape:", wxDefaultPosition, FromDIP(wxSize(139, -1))), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 5);
+			// What every shape does, one line each, on an info icon just left of the list.
+			auto* shapesInfo = new wxStaticBitmap(panel, wxID_ANY, wxArtProvider::GetBitmapBundle(wxART_INFORMATION, wxART_MESSAGE_BOX, wxSize(16, 16)));
+			shapesInfo->SetToolTip(
+				L"Squircle: Apple-like, bends only close to the edge, steep at the outline.\n"
+				L"Circle: an even curve across the whole bezel.\n"
+				L"Lip: rises at the edge, then dips into a hollow.\n"
+				L"Bevel: straight slopes from every edge to the middle. A narrower bezel or thicker glass makes them steeper.\n"
+				L"Lens: a convex curve across the whole glass. Needs a glass thickness of about 100 px on large windows.\n"
+				L"Reeded: vertical ribs 24 px wide, each showing a narrow, squeezed strip of the backdrop.\n"
+				L"Concave: thin in the middle, shows the backdrop smaller. Needs about 100 px of thickness on large windows.\n"
+				L"Cylinder: a glass rod along the long side, curved only across the short side.\n"
+				L"Fresnel: a lens cut into rings 40 px wide, so the glass stays thin.\n"
+				L"Prism: an even tilt toward the light angle. With dispersion, edges behind it split into a rainbow.\n"
+				L"Waves: soft round ripples 64 px apart, spreading from the middle.\n"
+				L"Frosted: fine etched glass. Only the colours behind it come through, with small sparkles toward the light.\n"
+				L"Bubbles: air bubbles at three depths, blurred at the back, larger with soft shadows at the front.\n"
+				L"Kaleidoscope: the backdrop mirrored into small six-sided rosettes 68 px apart.\n"
+				L"Kaleidoscope, large, 12 slices: one kaleidoscope as big as the window, cut into 30 degree slices. Costs more GPU time.\n"
+				L"From Reeded on, the shapes keep the Squircle edge and add their pattern over the whole glass.");
+			// Sixteen lines take longer to read than the 5 seconds a tooltip normally stays.
+			shapesInfo->Bind(wxEVT_ENTER_WINDOW, [](wxMouseEvent& event)
+			{
+				wxToolTip::SetAutoPop(30000);
+				event.Skip();
+			});
+			shapesInfo->Bind(wxEVT_LEAVE_WINDOW, [](wxMouseEvent& event)
+			{
+				wxToolTip::SetAutoPop(static_cast<long>(GetDoubleClickTime()) * 10);
+				event.Skip();
+			});
+			row->Add(shapesInfo, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 5);
 			wxArrayString profiles;
 			profiles.Add(L"Squircle (Apple-like, steep at the edge)");
 			profiles.Add(L"Circle (even curve)");
 			profiles.Add(L"Lip (raised, then hollow)");
+			profiles.Add(L"Bevel (straight slopes up to the middle)");
+			profiles.Add(L"Lens (curves across the whole glass)");
+			profiles.Add(L"Reeded (vertical ribs over the glass)");
+			profiles.Add(L"Concave (thin in the middle, shrinks the backdrop)");
+			profiles.Add(L"Cylinder (a glass rod along the long side)");
+			profiles.Add(L"Fresnel (a lens folded into rings)");
+			profiles.Add(L"Prism (even tilt, rainbow edges)");
+			profiles.Add(L"Waves (soft ripples from the middle)");
+			profiles.Add(L"Frosted (fine etched glass, colour only)");
+			profiles.Add(L"Bubbles (air bubbles at three depths)");
+			profiles.Add(L"Kaleidoscope (small mirrored rosettes)");
+			profiles.Add(L"Kaleidoscope, large, 12 slices");
 			profile = new wxChoice(panel, wxID_ANY, wxDefaultPosition, wxDefaultSize, profiles);
-			profile->SetToolTip(L"Squircle bends only close to the edge. Circle spreads the bend across the whole bezel.");
+			profile->SetToolTip(L"Point at the i on the left for what every shape does.");
 			row->Add(profile, 1, wxALIGN_CENTER_VERTICAL);
 			generalGroup->Add(row, 0, wxEXPAND | wxALL, 4);
 		}
@@ -635,9 +680,9 @@ namespace OpenGlass
 			clearPane->SetValue(ReadFluidGlassDword(L"FluidGlassExplorerClearPane", 0) != 0);
 			clearPane->Enable(shadowLift->GetValue());
 			const DWORD style = ReadFluidGlassDword(L"FluidGlassEngravedText", 0);
-			engrave->SetSelection(style == 2 ? 2 : style != 0 ? 1 : 0);
+			engrave->SetSelection(style == 2 || style == 3 ? static_cast<int>(style) : style != 0 ? 1 : 0);
 			showTextEffects(engrave->GetSelection() == 0);
-			profile->SetSelection(static_cast<int>(std::min(ReadFluidGlassDword(L"FluidGlassProfile", 0), 2ul)));
+			profile->SetSelection(static_cast<int>(std::min(ReadFluidGlassDword(L"FluidGlassProfile", 0), 14ul)));
 		};
 		load();
 
@@ -824,9 +869,9 @@ namespace OpenGlass
 			{
 				WriteFluidGlassDword(row.parameter->name, read(row.parameter->name, EncodeFluidGlassValue(*row.parameter, row.parameter->defaultValue)));
 			}
-			WriteFluidGlassDword(L"FluidGlassProfile", std::min(read(L"FluidGlassProfile", 0), 2ul));
+			WriteFluidGlassDword(L"FluidGlassProfile", std::min(read(L"FluidGlassProfile", 0), 14ul));
 			const DWORD style = read(L"FluidGlassEngravedText", MAXDWORD);
-			if (style <= 2) WriteFluidGlassDword(L"FluidGlassEngravedText", style);
+			if (style <= 3) WriteFluidGlassDword(L"FluidGlassEngravedText", style);
 			NotifyFluidGlassChange();
 			if (ReadFluidGlassDword(L"FluidGlassTitleTextStyle", 0) == 3) NotifyFluidGlassTitles();
 			load();
@@ -860,8 +905,10 @@ namespace OpenGlass
 				text << L"-" << row.parameter->option << L" "
 					<< wxString::FromCDouble(static_cast<double>(row.slider->GetValue()) * row.parameter->step) << L" ";
 			}
-			static constexpr PCWSTR profiles[]{ L"squircle", L"circle", L"lip" };
-			text << L"-Profile " << profiles[std::clamp(profile->GetSelection(), 0, 2)];
+			static constexpr PCWSTR profiles[]{ L"squircle", L"circle", L"lip", L"bevel", L"lens", L"reeded",
+				L"concave", L"cylinder", L"fresnel", L"prism", L"waves", L"frosted", L"bubbles", L"kaleidoscope",
+				L"kaleidoscope-large-12" };
+			text << L"-Profile " << profiles[std::clamp(profile->GetSelection(), 0, static_cast<int>(std::size(profiles)) - 1)];
 			if (wxTheClipboard->Open())
 			{
 				wxTheClipboard->SetData(new wxTextDataObject(text));

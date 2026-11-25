@@ -10,6 +10,8 @@ namespace Engraving
 		if (darkInk) return 48;
 		return lightTheme ? 23 : 35;
 	}
+	// Etched with a rim: a one pixel edge all around the letters, light around dark ink, a shadow around light ink.
+	inline constexpr int RingStrength(bool darkInk) { return darkInk ? 70 : 100; }
 	inline constexpr bool LightEdge(int red, int green, int blue)
 	{
 		return 299 * red + 587 * green + 114 * blue < 128000;

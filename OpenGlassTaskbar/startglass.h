@@ -300,6 +300,65 @@ namespace StartGlass
 		}
 	}
 
+	// Another program can minimize the glass as it can a pill (computer use does, for every window of an app it was not
+	// given). Parked uncloaked below the screen, the minimized glass then showed as a small glass bar at the bottom left,
+	// above the taskbar. It is kept up the same way as a pill: GlassHook refuses what runs on this thread, GlassProc
+	// undoes the rest before the next frame, and Run places it again.
+	constexpr UINT GlassReturn = WM_APP + 3;	// posted by the glass to itself after another program minimized or maximized it
+	HWND g_glassWindow{};	// the glass thread's own copy, for the hook
+	HHOOK g_glassHook{};
+	bool g_glassReturned{};	// put back after a minimize, so Run places it again even where it already was
+
+	LRESULT CALLBACK GlassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+	{
+		switch (message)
+		{
+		case WM_SIZE:
+			if (wParam == SIZE_MINIMIZED || wParam == SIZE_MAXIMIZED)
+			{
+#ifdef FLUIDGLASS_LOGS
+				const HWND front = GetForegroundWindow();
+				wchar_t name[40]{}, line[160];
+				GetClassNameW(front, name, ARRAYSIZE(name));
+				DWORD pid{};
+				GetWindowThreadProcessId(front, &pid);
+				swprintf_s(line, L"start glass %s from outside, put back at once; foreground \"%s\" pid %lu",
+					wParam == SIZE_MINIMIZED ? L"minimized" : L"maximized", name, pid);
+				Log(line);
+#endif
+				// Not here: the minimize is still under way. Posted, it runs right after.
+				PostMessageW(window, GlassReturn, 0, 0);
+			}
+			break;
+		case GlassReturn:
+			if (IsIconic(window) || IsZoomed(window))
+			{
+				ShowWindow(window, SW_SHOWNOACTIVATE);
+				g_glassReturned = true;
+			}
+			return 0;
+		}
+		return DefWindowProcW(window, message, wParam, lParam);
+	}
+
+	LRESULT CALLBACK GlassHook(int code, WPARAM wParam, LPARAM lParam)
+	{
+		if (code == HCBT_MINMAX && g_glassWindow && reinterpret_cast<HWND>(wParam) == g_glassWindow)
+		{
+			switch (LOWORD(lParam))
+			{
+			case SW_SHOWMINIMIZED:
+			case SW_MAXIMIZE:
+			case SW_MINIMIZE:
+			case SW_SHOWMINNOACTIVE:
+			case SW_FORCEMINIMIZE:
+				Log(L"start glass: a minimize or maximize from outside refused");
+				return 1;
+			}
+		}
+		return CallNextHookEx(g_glassHook, code, wParam, lParam);
+	}
+
 	HWND MakeGlass(HINSTANCE instance)
 	{
 		const HWND glass = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, StartGlassClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
@@ -323,7 +382,7 @@ namespace StartGlass
 	void Run(HINSTANCE instance)
 	{
 		WNDCLASSW type{};
-		type.lpfnWndProc = DefWindowProcW;
+		type.lpfnWndProc = GlassProc;
 		type.hInstance = instance;
 		type.lpszClassName = StartGlassClass;
 		// Black is fully transparent under the accent, so only the glass shows.
@@ -368,8 +427,15 @@ namespace StartGlass
 				if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) && timing.rateRefresh.uiNumerator) frame = 1000.0 * timing.rateRefresh.uiDenominator / timing.rateRefresh.uiNumerator;
 				const bool enabled = ReadPillSetting(PillStartGlass) != 0;
 				const bool switched = enabled != (glass != nullptr);
-				if (enabled && !glass) { glass = MakeGlass(instance); shown = out = false; last = {}; Log(L"start glass: on"); }
-				else if (!enabled && glass) { DestroyWindow(glass); glass = nullptr; Log(L"start glass: off"); }
+				if (enabled && !glass)
+				{
+					glass = g_glassWindow = MakeGlass(instance);
+					if (!g_glassHook) g_glassHook = SetWindowsHookExW(WH_CBT, GlassHook, nullptr, GetCurrentThreadId());
+					shown = out = false;
+					last = {};
+					Log(L"start glass: on");
+				}
+				else if (!enabled && glass) { DestroyWindow(glass); glass = g_glassWindow = nullptr; Log(L"start glass: off"); }
 				// Resting TAPs would only swap the acrylic the next time their flyout opens.
 				if (switched) for (const auto& surface : surfaces) if (surface.wake) SetEvent(surface.wake);
 			}
@@ -557,11 +623,38 @@ namespace StartGlass
 			}
 			// While cloaked, the glass waits where Start parks its menu, below the screen, so an opening only moves it.
 			if (!show) place = start.window && !start.onScreen && !IsRectEmpty(&start.rect) ? start.rect : last;
-			if (!IsRectEmpty(&place) && !EqualRect(&place, &last))
+			// The fallback for GlassProc. A move made while the glass was minimized does not reach the place it comes
+			// back to, so after a return it is placed again even where it already was.
+			if (IsIconic(glass) || IsZoomed(glass))
+			{
+				ShowWindow(glass, SW_SHOWNOACTIVATE);
+				g_glassReturned = true;
+			}
+			// A minimize from outside waits on this thread halfway through. If the glass is put back in that gap, the
+			// minimize still ends with its move, so the glass stays up as a normal window in the minimized slot,
+			// bottom left. Nothing else told Run, so the real rectangle is checked too and any move not ours is undone.
+			RECT actual{};
+			if (!IsRectEmpty(&last) && !IsRectEmpty(&place) && GetWindowRect(glass, &actual) && !EqualRect(&actual, &last))
+			{
+#ifdef FLUIDGLASS_LOGS
+				// Capped, so a window that keeps being moved cannot fill the log.
+				static int movesLogged{};
+				if (movesLogged < 50)
+				{
+					++movesLogged;
+					wchar_t line[120];
+					swprintf_s(line, L"start glass moved from outside to %ld,%ld %ldx%ld, placed again", actual.left, actual.top, actual.right - actual.left, actual.bottom - actual.top);
+					Log(line);
+				}
+#endif
+				g_glassReturned = true;
+			}
+			if (!IsRectEmpty(&place) && (!EqualRect(&place, &last) || g_glassReturned))
 			{
 				SetWindowPos(glass, HWND_TOPMOST, place.left, place.top, place.right - place.left, place.bottom - place.top, SWP_NOACTIVATE);
 				last = place;
 			}
+			g_glassReturned = false;
 			// Below every screen the glass can stay uncloaked, so an opening only has to move it.
 			const bool wantOut = show || (!IsRectEmpty(&last) && !MonitorFromRect(&last, MONITOR_DEFAULTTONULL));
 			if (wantOut != out)

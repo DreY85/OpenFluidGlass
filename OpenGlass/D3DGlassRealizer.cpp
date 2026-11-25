@@ -584,17 +584,32 @@ HRESULT CD3DGlassRealizer::Render(
 		)
 	);
 
+	D2D1_RECT_F geometryBounds{};
+	RETURN_IF_FAILED(geometry->GetBounds(nullptr, &geometryBounds));
+	// The large kaleidoscope (profile 14) samples anywhere on their own glass, whatever part of it is drawn.
+	// Everything the compose pass samples, pass 1 and the copies, then covers the whole glass. GetBlurExpansion makes
+	// DWM redraw the whole glass as well, so the backdrop behind all of it is fresh.
+	const bool wholeGlass = Shared::g_fluidGlass.enabled && Shared::g_fluidGlass.profile == 14;
+	const D2D1_RECT_F sampledBounds = wholeGlass ?
+		D2D1::RectF(
+			std::min(drawingWorldBounds.left, geometryBounds.left),
+			std::min(drawingWorldBounds.top, geometryBounds.top),
+			std::max(drawingWorldBounds.right, geometryBounds.right),
+			std::max(drawingWorldBounds.bottom, geometryBounds.bottom)
+		) :
+		drawingWorldBounds;
+	const D2D1_RECT_F wholeGlassRectangle[]{ sampledBounds };
+	const std::span<const D2D1_RECT_F> sampledRectangles = wholeGlass ? std::span<const D2D1_RECT_F>{ wholeGlassRectangle } : rectangles;
+
 	// Pass 1 (accumulation stage):
 	D2D1_RECT_F samplingWorldBounds =
 	{
-		drawingWorldBounds.left - pass1Reach,
-		drawingWorldBounds.top - pass1Reach,
-		drawingWorldBounds.right + pass1Reach,
-		drawingWorldBounds.bottom + pass1Reach
+		sampledBounds.left - pass1Reach,
+		sampledBounds.top - pass1Reach,
+		sampledBounds.right + pass1Reach,
+		sampledBounds.bottom + pass1Reach
 	};
-	D2D1_RECT_F geometryBounds{};
-	RETURN_IF_FAILED(geometry->GetBounds(nullptr, &geometryBounds));
-	SubmitBlurRectBatch(rectangles, drawingWorldBounds, geometryBounds, pass1Reach, backBufferDesc.Width, backBufferDesc.Height, verticesBlur);
+	SubmitBlurRectBatch(sampledRectangles, sampledBounds, geometryBounds, pass1Reach, backBufferDesc.Width, backBufferDesc.Height, verticesBlur);
 
 	if (verticesCompose.empty() || indicesCompose.empty() || verticesBlur.empty())
 	{
@@ -723,7 +738,9 @@ HRESULT CD3DGlassRealizer::Render(
 	ID3D11ShaderResourceView* pass1InputSRV = backBufferSRV;
 	const bool hasClearPane = params.light && params.explorerClearPane.z > params.explorerClearPane.x &&
 		params.explorerClearPane.w > params.explorerClearPane.y;
-	const bool fluidGlassSharp = fg.enabled && (material.clarity > 0.f || hasClearPane);
+	// The Bubbles profile draws its small lenses from this sharp copy, whatever the clarity.
+	const bool bubbles = fg.profile == 12;
+	const bool fluidGlassSharp = fg.enabled && (material.clarity > 0.f || hasClearPane || bubbles);
 	if (!pass1InputSRV || fluidGlassSharp)
 	{
 		RETURN_IF_FAILED(
@@ -754,13 +771,14 @@ HRESULT CD3DGlassRealizer::Render(
 		{
 			const float margin = std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f) + GetFluidGlassReach() + std::ceil(material.blur) + 2.f;
 			D2D1_RECT_F copyBounds{
-				std::max(drawingWorldBounds.left - margin, 0.f),
-				std::max(drawingWorldBounds.top - margin, 0.f),
-				std::min(drawingWorldBounds.right + margin, static_cast<float>(backBufferDesc.Width)),
-				std::min(drawingWorldBounds.bottom + margin, static_cast<float>(backBufferDesc.Height))
+				std::max(sampledBounds.left - margin, 0.f),
+				std::max(sampledBounds.top - margin, 0.f),
+				std::min(sampledBounds.right + margin, static_cast<float>(backBufferDesc.Width)),
+				std::min(sampledBounds.bottom + margin, static_cast<float>(backBufferDesc.Height))
 			};
-			// With a direct blur input and zero clarity, only the clear pane samples this texture.
-			if (backBufferSRV && hasClearPane && material.clarity == 0.f)
+			// With a direct blur input and zero clarity, only the clear pane samples this texture. A large kaleidoscope
+			// shows the whole glass inside the pane, so it keeps the whole copy.
+			if (backBufferSRV && hasClearPane && material.clarity == 0.f && !bubbles && !wholeGlass)
 			{
 				const auto& pane = params.explorerClearPane;
 				const float w = geometryBounds.right - geometryBounds.left;
@@ -785,11 +803,11 @@ HRESULT CD3DGlassRealizer::Render(
 				);
 			}
 		}
-		else if (rectangles.size() <= 12)
+		else if (sampledRectangles.size() <= 12)
 		{
-			for (auto subRectangle : rectangles)
+			for (auto subRectangle : sampledRectangles)
 			{
-				if (RectF::IntersectUnsafe(subRectangle, drawingWorldBounds))
+				if (RectF::IntersectUnsafe(subRectangle, sampledBounds))
 				{
 					subRectangle =
 					{
@@ -949,7 +967,21 @@ float CD3DGlassRealizer::GetFluidGlassReach()
 	{
 		return 0.f;
 	}
-	return std::ceil(std::min((fg.thickness + fg.gap) * fg.scale, 160.f));
+	float reach = std::ceil(std::min((fg.thickness + fg.gap) * fg.scale, 160.f));
+	// The textured profiles sample further than the bezel bends (Blur.Common.hlsli). Frosted blurs over a further 36 px
+	// beside its 3 px relief, a front bubble shows the backdrop up to 2.8 radii of 28 px away, and a kaleidoscope cell
+	// mirrors across its 78 px width.
+	switch (fg.profile)
+	{
+	case 11:
+		reach += 40.f;
+		break;
+	case 12:
+	case 13:
+		reach = std::max(reach, 80.f);
+		break;
+	}
+	return reach;
 }
 
 float CD3DGlassRealizer::GetBlurExpansion()
@@ -957,6 +989,13 @@ float CD3DGlassRealizer::GetBlurExpansion()
 	// Fluid Glass samples up to its reach plus the blur disc away, so DWM must redraw that much around changes.
 	if (Shared::g_fluidGlass.enabled)
 	{
+		// The large kaleidoscope (profile 14) mirrors its whole glass, so any change on the glass or behind it
+		// must redraw all of it. A band wider than any screen does that. It also turns off the occlusion culling around
+		// glass while it is selected, which costs GPU time.
+		if (Shared::g_fluidGlass.profile == 14)
+		{
+			return 8192.f;
+		}
 		const auto& tray = Shared::g_taskbarGlass;
 		const float radius = tray.custom ? std::max(Shared::g_fluidGlass.softness, tray.blur100 / 100.f) : Shared::g_fluidGlass.softness;
 		return std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f) + GetFluidGlassReach() + std::ceil(radius) + 2.f;

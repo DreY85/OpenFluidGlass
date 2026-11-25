@@ -700,7 +700,7 @@ void GlassKernel::Update(GlassEngine::UpdateType type)
 		fg.lightDegrees = fgValue(L"FluidGlassLight", 360.f - 135.f) - 360.f;
 		fg.radius = std::clamp(fgValue(L"FluidGlassRadius", 8.f), 0.f, 200.f);
 		fg.pillRadius = std::clamp(fgValue(L"FluidGlassPillRadius", 1000.f), 0.f, 1000.f);
-		fg.profile = std::min(GlassEngine::GetDwordFromRegistry(L"FluidGlassProfile", 0), 2ul);
+		fg.profile = std::min(GlassEngine::GetDwordFromRegistry(L"FluidGlassProfile", 0), 14ul);
 		fg.clarity = std::clamp(fgValue(L"FluidGlassClarity", 0.75f), 0.f, 1.f);
 		fg.softness = std::clamp(fgValue(L"FluidGlassSoftness", 1.5f), 0.f, 20.f);
 		fg.clearLight = GlassEngine::GetDwordFromRegistry(L"FluidGlassClearLight", 0) != 0;

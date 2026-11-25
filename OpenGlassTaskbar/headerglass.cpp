@@ -182,6 +182,7 @@ namespace
 		muc::CompositionMaskBrush strokeBrush{ nullptr };
 		muc::CompositionColorBrush strokeInk{ nullptr };
 		int strokeSize{};
+		bool strokeLowest{};	// the outline under the glows too, where the etched rim needs it
 		bool sized{};	// the sprites follow the element visual's size through an expression
 		// A shadow without a mask is cast by the whole sprite, a white box the size of the text's slot. The halo only
 		// shows once the text gave its mask.
@@ -619,6 +620,40 @@ namespace
 			}
 			// Above the glows and below the letters drawn again on top.
 			halo.root.Children().InsertBelow(layer, halo.sprites.back());
+			halo.strokeLowest = false;
+		}
+
+		// The outline of the given width, made when it is missing or has another width. If making it fails, only the
+		// outline is given up: the glow and the letters still stand.
+		void MakeStroke(Halo& halo, const mux::Controls::TextBlock& text, int width)
+		{
+			if (!width || width == halo.strokeSize || m_strokeFailed) return;
+			try
+			{
+				BuildStroke(halo, text, width);
+				if (!m_strokeLogged) Log(width > 1 ? L"outline: first 2 px outline built" : L"outline: first 1 px outline built");
+				m_strokeLogged = true;
+			}
+			catch (...)
+			{
+				try { if (halo.strokeLayer) halo.root.Children().Remove(halo.strokeLayer); } catch (...) {}
+				halo.strokeLayer = nullptr;
+				halo.strokes.clear();
+				halo.strokeSize = 0;
+				m_strokeFailed = true;
+				Log(L"outline threw");
+			}
+		}
+
+		// The etched rim goes under the edge of the cut, every other outline above the glows.
+		static void PlaceStroke(Halo& halo, bool lowest)
+		{
+			if (!halo.strokeLayer || halo.strokeLowest == lowest) return;
+			const auto children = halo.root.Children();
+			children.Remove(halo.strokeLayer);
+			if (lowest) children.InsertAtBottom(halo.strokeLayer);
+			else children.InsertBelow(halo.strokeLayer, halo.sprites.back());
+			halo.strokeLowest = lowest;
 		}
 
 		// The user's colours, before the halo, so the halo judges and redraws the colour the text ends up with.
@@ -728,20 +763,34 @@ namespace
 					const float scale = root ? static_cast<float>(root.RasterizationScale()) : 1.f;
 					const float pixel = 1.f / (std::max)(1.f, scale);
 					const bool twoEdges = m_style.engraved == 2;
+					// Etched with a rim: the one pixel outline all around, light around dark ink and a shadow around
+					// light ink, under the one edge of the cut that differs from it.
+					const bool rim = m_style.engraved == 3;
 					for (size_t i = 0; i < HaloGlows; ++i)
 					{
 						const bool active = i == 0 || (twoEdges && i == 1);
 						halo.sprites[i].IsVisible(active);
 						if (!active) continue;
-						const bool white = twoEdges ? i == 1 : darkInk;
+						const bool white = twoEdges ? i == 1 : rim ? !darkInk : darkInk;
 						const auto shadow = halo.sprites[i].Shadow().as<muc::DropShadow>();
 						shadow.Color(white ? winrt::Windows::UI::Color{ 255, 255, 255, 255 } : winrt::Windows::UI::Color{ 255, 0, 0, 0 });
 						shadow.BlurRadius(0.f);
-						shadow.Offset({ 0.f, (twoEdges ? white : lightText) ? pixel : -pixel, 0.f });
-						const int strength = twoEdges ? (white ? Engraving::LowerStrength(darkInk, m_style.light) : Engraving::UpperStrength(darkInk)) : Engraving::Strength;
+						shadow.Offset({ 0.f, (twoEdges || rim ? white : lightText) ? pixel : -pixel, 0.f });
+						const int strength = twoEdges || rim ? (white ? Engraving::LowerStrength(darkInk, m_style.light) : Engraving::UpperStrength(darkInk)) : Engraving::Strength;
 						shadow.Opacity(strength / 100.f);
 					}
-					if (halo.strokeLayer) halo.strokeLayer.IsVisible(false);
+					if (rim) MakeStroke(halo, text, 1);
+					if (halo.strokeLayer)
+					{
+						const bool shown = rim && halo.strokeSize == 1;
+						halo.strokeLayer.IsVisible(shown);
+						if (shown)
+						{
+							PlaceStroke(halo, true);
+							halo.strokeInk.Color(darkInk ? winrt::Windows::UI::Color{ 255, 255, 255, 255 } : winrt::Windows::UI::Color{ 255, 0, 0, 0 });
+							halo.strokeLayer.Opacity(Engraving::RingStrength(darkInk) / 100.f);
+						}
+					}
 					halo.root.IsVisible(true);
 					return;
 				}
@@ -765,30 +814,13 @@ namespace
 				}
 				const int stroke = lit && m_style.outline > 0 ? m_style.outlineSize : dark && whiteStroke ? m_style.outlineLightSize : 0;
 				const int strokeOpacity = lit ? m_style.outline : m_style.outlineLight;
-				if (stroke && stroke != halo.strokeSize && !m_strokeFailed)
-				{
-					try
-					{
-						BuildStroke(halo, text, stroke);
-						if (!m_strokeLogged) Log(stroke > 1 ? L"outline: first 2 px outline built" : L"outline: first 1 px outline built");
-						m_strokeLogged = true;
-					}
-					catch (...)
-					{
-						// Without the outline the glow and the letters still stand, so only the outline is given up.
-						try { if (halo.strokeLayer) halo.root.Children().Remove(halo.strokeLayer); } catch (...) {}
-						halo.strokeLayer = nullptr;
-						halo.strokes.clear();
-						halo.strokeSize = 0;
-						m_strokeFailed = true;
-						Log(L"outline threw");
-					}
-				}
+				MakeStroke(halo, text, stroke);
 				if (halo.strokeLayer)
 				{
 					halo.strokeLayer.IsVisible(stroke > 0);
 					if (stroke)
 					{
+						PlaceStroke(halo, false);
 						// Black around the light text of dark mode, white around the dark text of light mode.
 						halo.strokeInk.Color(lit ? winrt::Windows::UI::Color{ 255, 0, 0, 0 } : winrt::Windows::UI::Color{ 255, 255, 255, 255 });
 						halo.strokeLayer.Opacity(strokeOpacity / 100.f);

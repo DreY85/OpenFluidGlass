@@ -40,6 +40,10 @@ namespace
 {
 	HMODULE g_module{};
 	std::mutex g_logLock;
+	// The endpoint Attach is loading the TAP through, read by SetSite on the XAML thread while Attach waits for the site.
+	std::atomic<int> g_connection{ 1 };
+	// Set by the TAP that found the taskbar. Every TAP of this copy shares it, whatever XAML thread it runs on.
+	std::atomic<bool> g_found{};
 
 	// Rare events only (attach, found, errors), so writing straight to the file is fine.
 	void Log(const std::wstring& line)
@@ -71,7 +75,8 @@ namespace
 		{
 			if (m_site) { m_site->Release(); m_site = nullptr; }
 			if (!site) return S_OK;
-			Log(L"site set in module 0x" + std::to_wstring(reinterpret_cast<ULONG_PTR>(g_module)));
+			m_connection = g_connection;
+			Log(L"site set in module 0x" + std::to_wstring(reinterpret_cast<ULONG_PTR>(g_module)) + L", connection " + std::to_wstring(m_connection) + L", thread " + std::to_wstring(GetCurrentThreadId()));
 			wchar_t name[96];
 			PillEventName(name, GetCurrentProcessId(), L"Site");
 			if (const HANDLE event = CreateEventW(nullptr, TRUE, FALSE, name)) { SetEvent(event); CloseHandle(event); }
@@ -92,10 +97,11 @@ namespace
 		}
 		HRESULT STDMETHODCALLTYPE GetSite(REFIID riid, void** out) override { return m_site ? m_site->QueryInterface(riid, out) : E_FAIL; }
 
-		// Runs on the taskbar's UI thread.
+		// Runs on the UI thread of the XAML endpoint this TAP came through, the taskbar's for the one that finds it.
+		// Once any TAP of this copy has the taskbar, the others stop looking.
 		HRESULT STDMETHODCALLTYPE OnVisualTreeChange(ParentChildRelation relation, VisualElement element, VisualMutationType mutation) override
 		{
-			if (mutation == Add && !m_started && relation.Parent && m_checked.size() < 4000 && m_checked.insert(relation.Parent).second)
+			if (mutation == Add && !m_started && !g_found && relation.Parent && m_checked.size() < 4000 && m_checked.insert(relation.Parent).second)
 			{
 				Find(relation.Parent);
 			}
@@ -138,7 +144,7 @@ namespace
 				m_frame = m_fill = m_stroke = m_repeater = m_trayGrid = nullptr;
 				m_nodes = 0;
 				Collect(top, 0);
-				if (m_frame && m_fill && m_repeater && m_trayGrid) Start();
+				if (m_frame && m_fill && m_repeater && m_trayGrid) { if (!g_found.exchange(true)) Start(); }
 				else if (taskbar) Log(L"taskbar found but parts missing");
 			}
 			catch (...) { Log(L"find threw"); }
@@ -166,7 +172,7 @@ namespace
 			m_started = true;
 			m_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(PillShare), PillShareName);
 			m_share = m_mapping ? static_cast<PillShare*>(MapViewOfFile(m_mapping, FILE_MAP_WRITE, 0, 0, sizeof(PillShare))) : nullptr;
-			Log(m_share ? L"taskbar found, publishing" : L"taskbar found, shared memory failed");
+			Log(std::wstring(m_share ? L"taskbar found, publishing" : L"taskbar found, shared memory failed") + L" (connection " + std::to_wstring(m_connection) + L", thread " + std::to_wstring(GetCurrentThreadId()) + L")");
 			// After every layout pass (an app opens, an icon appears) and twice a second to notice the host.
 			m_frame.LayoutUpdated([this](auto&&, auto&&) { Update(); });
 			m_timer = wux::DispatcherTimer();
@@ -950,6 +956,7 @@ namespace
 		std::set<void*> m_roots;	// roots already searched downwards
 		int m_nodes{};
 		bool m_started{};
+		int m_connection{};	// the XAML endpoint this TAP came through, for the log
 		bool m_published{};
 		bool m_updateFailed{};
 		bool m_iconsSized{};
@@ -1007,6 +1014,34 @@ namespace
 		set();
 	}
 
+	// The taskbar's endpoint is not always number 1. When another XAML thread of explorer starts first, it takes
+	// VisualDiagConnection1: the TAP lands on that idle thread, gets its site within a tenth of a second (the taskbar's
+	// thread, busy building the taskbar, takes most of a second) and never sees the taskbar, so the pills stay frozen.
+	// Seen twice in six explorer starts. When the host's first nudges go unseen, the TAP also loads through the
+	// other endpoints, and whichever copy sees the taskbar serves it. The others stop looking once it does.
+	constexpr DWORD TaskbarWait = 4500;	// two of the host's nudges, as the first one at sign-in can come too early
+	constexpr int LastConnection = 8;
+
+	void SearchOtherThreads(InitializeXamlDiagnosticsEx_t initialize, const wchar_t* location, HANDLE site)
+	{
+		for (DWORD waited = 0; waited < TaskbarWait && !g_found; waited += 100) Sleep(100);
+		if (g_found) return;
+		std::wstring attachedTo, empty;
+		for (int number = 2; number <= LastConnection && !g_found; ++number)
+		{
+			wchar_t endpoint[40];
+			swprintf_s(endpoint, L"VisualDiagConnection%d", number);
+			if (site) ResetEvent(site);
+			g_connection = number;
+			HRESULT hr{};
+			std::thread([&] { hr = initialize(endpoint, GetCurrentProcessId(), nullptr, location, CLSID_PillTap, nullptr); }).join();
+			const bool attached = SUCCEEDED(hr) && site && WaitForSingleObject(site, 1000) == WAIT_OBJECT_0;
+			(attached ? attachedTo : empty) += L" " + std::to_wstring(number);
+		}
+		Log(L"no taskbar through connection 1 after " + std::to_wstring(TaskbarWait) + L" ms, also attached through" +
+			(attachedTo.empty() ? L" none" : attachedTo) + L", nothing on" + (empty.empty() ? L" none" : empty));
+	}
+
 	DWORD Attach()
 	{
 		wchar_t location[MAX_PATH];
@@ -1018,7 +1053,8 @@ namespace
 		// Diagnostics initialize once per thread, hence a new thread per call.
 		// Each XAML thread in explorer listens on VisualDiagConnection<n>, numbered from 1 in the order the threads
 		// start, and 0x80070490 means nothing listens yet; the connection fails before XAML ever sees this file.
-		// The first endpoint opens when the taskbar's XAML thread starts, so retrying it quickly from here, rather
+		// The first endpoint usually opens when the taskbar's XAML thread starts (SearchOtherThreads covers the starts
+		// where it does not), so retrying it quickly from here, rather
 		// than through the host's hook, catches the taskbar while it is still being built: the hook only loads
 		// a copy when the taskbar's thread is free, and that thread is busy for seconds while it builds the taskbar.
 		// Right after the endpoint opens, XAML can accept the connection and still never load the TAP,
@@ -1043,12 +1079,15 @@ namespace
 			if (waits) { Log(L"endpoint opened after " + std::to_wstring(waits) + L" tries"); waits = 0; }
 			if (FAILED(hr)) break;
 			++attempt;
+			const ULONGLONG connected = GetTickCount64();
 			attached = site && WaitForSingleObject(site, 1000) == WAIT_OBJECT_0;
-			Log(attached ? L"attached" : L"connected, but no site after attempt " + std::to_wstring(attempt - 1));
+			Log(attached ? L"attached, site after " + std::to_wstring(GetTickCount64() - connected) + L" ms" : L"connected, but no site after attempt " + std::to_wstring(attempt - 1));
 		}
 		if (FAILED(hr)) Log(L"could not attach, error 0x" + std::to_wstring(static_cast<unsigned long>(hr)));
-		if (site) CloseHandle(site);
+		// Reported before the search below: the host only nudges the taskbar once it hears of the attach.
 		Report(attached);
+		if (attached) SearchOtherThreads(initialize, location, site);
+		if (site) CloseHandle(site);
 		return attached ? 0 : 1;
 	}
 
