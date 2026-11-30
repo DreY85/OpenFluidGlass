@@ -32,6 +32,7 @@ namespace OpenGlass::GlassKernel
 	HRESULT MyCGraphicsDeviceManager_ReleaseGraphicsDevice(PVOID This);
 	HRESULT MyCTopLevelWindow_EnsureImages_Pre_W10_1903(uDWM::IDwmChannel* channel);
 	HRESULT MyCTopLevelWindow_EnsureImages_At_Least_W10_1903();
+	float MyCTopLevelWindow_GetRadiusFromCornerStyle(uDWM::CTopLevelWindow* This);
 
 	decltype(&MyCreateRoundRectRgn) g_CreateRoundRectRgn_Org{ nullptr };
 	decltype(&MyCreateRectRgn) g_CreateRectRgn_Org{ nullptr };
@@ -49,8 +50,29 @@ namespace OpenGlass::GlassKernel
 	Projection::Detour<uDWM::Symbol_CGraphicsDeviceManager_ReleaseGraphicsDevice, &MyCGraphicsDeviceManager_ReleaseGraphicsDevice> g_CGraphicsDeviceManager_ReleaseGraphicsDevice_Org{};
 	Projection::Detour<uDWM::Symbol_CTopLevelWindow_EnsureImages_Pre_18362, &MyCTopLevelWindow_EnsureImages_Pre_W10_1903> g_CTopLevelWindow_EnsureImages_Pre_W10_1903_Org{};
 	Projection::Detour<uDWM::Symbol_CTopLevelWindow_EnsureImages_18362, &MyCTopLevelWindow_EnsureImages_At_Least_W10_1903> g_CTopLevelWindow_EnsureImages_At_Least_W10_1903_Org{};
+	// Optional: from 24H2 the window frames no longer hold the corner radius ApplyCornerRadiusToWindowFrames writes.
+	Projection::Detour<uDWM::Symbol_CTopLevelWindow_GetRadiusFromCornerStyle, &MyCTopLevelWindow_GetRadiusFromCornerStyle> g_CTopLevelWindow_GetRadiusFromCornerStyle_Org{};
 
 	UINT g_drawGeometryCommandType{};
+
+	// True when the window covers the whole monitor it is on, as a full-screen window does.
+	bool CoversItsMonitor(uDWM::CTopLevelWindow* window)
+	{
+		const auto data = window ? window->GetData() : nullptr;
+		if (!data)
+		{
+			return false;
+		}
+		const RECT rect = data->GetWindowRect();
+		const HMONITOR monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONULL);
+		MONITORINFO info{ sizeof(info) };
+		if (!monitor || !GetMonitorInfoW(monitor, &info))
+		{
+			return false;
+		}
+		return rect.left <= info.rcMonitor.left && rect.top <= info.rcMonitor.top &&
+			rect.right >= info.rcMonitor.right && rect.bottom >= info.rcMonitor.bottom;
+	}
 
 	void RedrawTopLevelWindow(uDWM::CTopLevelWindow* window, bool deepRedraw)
 	{
@@ -295,6 +317,43 @@ HRESULT GlassKernel::MyCTopLevelWindow_EnsureImages_At_Least_W10_1903()
 	ApplyCornerRadiusToWindowFrames(Shared::g_roundRectRadius);
 	return result;
 }
+float GlassKernel::MyCTopLevelWindow_GetRadiusFromCornerStyle(uDWM::CTopLevelWindow* This)
+{
+	const float radius = g_CTopLevelWindow_GetRadiusFromCornerStyle_Org(This);
+	// Windows rounds a window by 8 logical pixels and a small one by 4. With Fluid Glass on, a window takes the glass
+	// Corner radius instead, small corners in proportion, so the window and its glass have the same outline. DWM scales
+	// the result by the window DPI itself. Square corners (maximized windows, DWMWCP_DONOTROUND) stay square.
+	const auto& fg = Shared::g_fluidGlass;
+	if (!fg.enabled || !(radius > 0.f))
+	{
+		return radius;
+	}
+	// Windows keeps rounding a window that covers its whole monitor without being maximized, such as File Explorer
+	// after F11, so the desktop shows in its corners. With Fluid Glass on, such a full-screen window is square like a
+	// maximized one, and its glass follows.
+	if (CoversItsMonitor(This))
+	{
+		return 0.f;
+	}
+	return radius * (fg.radius / 8.f);
+}
+bool GlassKernel::HasSquareCorners(uDWM::CTopLevelWindow* window)
+{
+	// Windows squares the corners of a maximized or snapped window, and of one that asks for square corners. The glass
+	// follows, or its round corners would show as crescents over the window's square ones. Without DWM's own answer,
+	// a maximized window is the case it can still tell.
+	if (!window || !Shared::g_fluidGlass.enabled)
+	{
+		return false;
+	}
+	if (window->IsWindowMaximized())
+	{
+		return true;
+	}
+	const auto getRadius = uDWM::Symbol_CTopLevelWindow_GetFloatCornerRadiusForCurrentStyle.try_get();
+	// It reads the window data without checking for null.
+	return getRadius && window->GetData() && !(getRadius(window) > 0.f);
+}
 
 void GlassKernel::RedrawAllTopLevelWindow(bool deepRedraw)
 {
@@ -394,8 +453,8 @@ D2D1_COLOR_F GlassKernel::GetBaseColor(bool opaque, bool maximized)
 namespace
 {
 	// The material brush carries a small window token. No accessibility calls on the render path.
-	// Bit 15 of the marker would push the encoded alpha above 1.0.
-	std::atomic<HWND> s_paneWindows[512]{};
+	// Bit 15 of the marker would push the encoded alpha above 1.0, and bit 14 marks square glass, so slots take bits 6 to 13.
+	std::atomic<HWND> s_paneWindows[256]{};
 	SRWLOCK s_paneLock = SRWLOCK_INIT;
 }
 unsigned GlassKernel::ExplorerPaneSlot(const uDWM::CWindowData* data)
@@ -700,7 +759,7 @@ void GlassKernel::Update(GlassEngine::UpdateType type)
 		fg.lightDegrees = fgValue(L"FluidGlassLight", 360.f - 135.f) - 360.f;
 		fg.radius = std::clamp(fgValue(L"FluidGlassRadius", 8.f), 0.f, 200.f);
 		fg.pillRadius = std::clamp(fgValue(L"FluidGlassPillRadius", 1000.f), 0.f, 1000.f);
-		fg.profile = std::min(GlassEngine::GetDwordFromRegistry(L"FluidGlassProfile", 0), 14ul);
+		fg.profile = std::min(GlassEngine::GetDwordFromRegistry(L"FluidGlassProfile", 0), 18ul);
 		fg.clarity = std::clamp(fgValue(L"FluidGlassClarity", 0.75f), 0.f, 1.f);
 		fg.softness = std::clamp(fgValue(L"FluidGlassSoftness", 1.5f), 0.f, 20.f);
 		fg.clearLight = GlassEngine::GetDwordFromRegistry(L"FluidGlassClearLight", 0) != 0;
@@ -708,8 +767,16 @@ void GlassKernel::Update(GlassEngine::UpdateType type)
 		fg.grain = std::clamp(fgValue(L"FluidGlassGrain", 0.f), 0.f, 1.f);
 		fg.grainLight = std::clamp(fgValue(L"FluidGlassGrainLight", 0.f), 0.f, 1.f);
 		Shared::g_explorerGlint = GlassEngine::GetDwordFromRegistry(L"FluidGlassExplorerGlint", 0) != 0;
+		Shared::g_realisticGlass = GlassEngine::GetDwordFromRegistry(L"FluidGlassRealistic", 1) != 0;
 		fg.explorerClearPane = GlassEngine::GetDwordFromRegistry(L"FluidGlassExplorerClearPane", 0) != 0;
 		fg.shadowLift = GlassEngine::GetDwordFromRegistry(L"FluidGlassShadowLift", 0) != 0;
+		// The optics run in logical pixels (LgK in Blur.Common.hlsli). DWM keeps the system scale factor, 1 at 96 DPI.
+		// Anything that cannot be a Windows scale (100% to 500%) keeps 1, which is the old behaviour.
+		{
+			const auto desktopManager = uDWM::CDesktopManager::s_pDesktopManagerInstance ? *uDWM::CDesktopManager::s_pDesktopManagerInstance : nullptr;
+			const double dpiScale = desktopManager ? desktopManager->GetDPIValue() : 1.0;
+			fg.dpiScale = dpiScale >= 1.0 && dpiScale <= 5.0 ? static_cast<float>(dpiScale) : 1.f;
+		}
 		Shared::g_taskbarGlass = TaskbarGlass::Load([](PCWSTR name, DWORD fallback) {
 			return GlassEngine::GetDwordFromRegistry(name, fallback);
 		});
@@ -828,7 +895,8 @@ void GlassKernel::Startup()
 			{ &g_CDesktopManager_ReleaseDXGIAdapter_Org, build_before_server_2022 },
 			{ &g_CGraphicsDeviceManager_ReleaseGraphicsDevice_Org, !build_before_server_2022 },
 			{ &g_CTopLevelWindow_EnsureImages_Pre_W10_1903_Org, build_before_w10_1903 },
-			{ &g_CTopLevelWindow_EnsureImages_At_Least_W10_1903_Org, build_before_w11_24h2 && !build_before_w10_1903 }
+			{ &g_CTopLevelWindow_EnsureImages_At_Least_W10_1903_Org, build_before_w11_24h2 && !build_before_w10_1903 },
+			{ &g_CTopLevelWindow_GetRadiusFromCornerStyle_Org, static_cast<bool>(g_CTopLevelWindow_GetRadiusFromCornerStyle_Org) }
 		}
 	);
 }
@@ -847,7 +915,8 @@ void GlassKernel::Shutdown()
 			{ &g_CDesktopManager_ReleaseDXGIAdapter_Org, build_before_server_2022 },
 			{ &g_CGraphicsDeviceManager_ReleaseGraphicsDevice_Org, !build_before_server_2022 },
 			{ &g_CTopLevelWindow_EnsureImages_Pre_W10_1903_Org, build_before_w10_1903 },
-			{ &g_CTopLevelWindow_EnsureImages_At_Least_W10_1903_Org, build_before_w11_24h2 && !build_before_w10_1903 }
+			{ &g_CTopLevelWindow_EnsureImages_At_Least_W10_1903_Org, build_before_w11_24h2 && !build_before_w10_1903 },
+			{ &g_CTopLevelWindow_GetRadiusFromCornerStyle_Org, static_cast<bool>(g_CTopLevelWindow_GetRadiusFromCornerStyle_Org) }
 		}
 	);
 

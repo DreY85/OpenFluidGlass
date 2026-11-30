@@ -299,6 +299,8 @@ HRESULT GlassFrameHandler::MyCTopLevelWindow_UpdateNCAreaBackground(uDWM::CTopLe
 		auto color = This->GetCaptionColorizationParameters()->getArgbcolor();
 		GlassKernel::AlphaChannelReinterpreter marker{ active, maximized };
 		marker.SetIsLight(GlassKernel::IsLightWindow(This->GetData()));
+		marker.SetIsSquare(GlassKernel::HasSquareCorners(This));
+		GlassEffectBrush::LogCorners(This, 1, marker.GetIsSquare());
 		marker.SetIsClear(marker.GetIsLight() && GlassKernel::IsClearLightWindow(This->GetData()));
 		if (marker.GetIsLight() || Shared::g_explorerGlint) marker.SetPaneSlot(GlassKernel::ExplorerPaneSlot(This->GetData()));
 		color.a = marker.ToFloat();
@@ -421,6 +423,8 @@ HRESULT GlassFrameHandler::MyCTopLevelWindow_UpdateClientBlur(uDWM::CTopLevelWin
 		auto color = This->GetCaptionColorizationParameters()->getArgbcolor();
 		GlassKernel::AlphaChannelReinterpreter marker{ active, maximized };
 		marker.SetIsLight(GlassKernel::IsLightWindow(This->GetData()));
+		marker.SetIsSquare(GlassKernel::HasSquareCorners(This));
+		GlassEffectBrush::LogCorners(This, 2, marker.GetIsSquare());
 		marker.SetIsClear(marker.GetIsLight() && GlassKernel::IsClearLightWindow(This->GetData()));
 		if (marker.GetIsLight() || Shared::g_explorerGlint) marker.SetPaneSlot(GlassKernel::ExplorerPaneSlot(This->GetData()));
 		color.a = marker.ToFloat();
@@ -455,7 +459,27 @@ HRESULT GlassFrameHandler::MyCTopLevelWindow_ValidateVisual(uDWM::CTopLevelWindo
 		LOG_IF_FAILED(UpdateReflectionViewport(This));
 	});
 	
-	return g_CTopLevelWindow_ValidateVisual_Org(This);
+	const auto hr = g_CTopLevelWindow_ValidateVisual_Org(This);
+	// The glass keeps the corners it was built with. File Explorer's F11 drops the window frame, which squares the
+	// window without rebuilding its glass, so a change of corner shape rebuilds the glass once, on the next update.
+	if (Shared::g_fluidGlass.enabled)
+	{
+		const bool square = GlassKernel::HasSquareCorners(This);
+		GlassEffectBrush::LogCorners(This, 0, square);
+		if (GlassEffectBrush::SquareChanged(This, square))
+		{
+			// update nc background
+			This->SetDirtyFlags(0x100000u);
+			// update blur behind
+			This->OnBlurBehindUpdated();
+			// update system backdrop (File Explorer's Mica becomes glass through it)
+			if (uDWM::g_versionInfo.build >= os::build_w11_21h2)
+			{
+				This->SetDirtyFlags(0x4000u);
+			}
+		}
+	}
+	return hr;
 }
 
 void GlassFrameHandler::MyCTopLevelWindow_Destructor(uDWM::CTopLevelWindow* This)

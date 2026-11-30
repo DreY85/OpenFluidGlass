@@ -49,8 +49,12 @@ namespace OpenGlass::Shared
 		float grainLight{ 0.f };	// the same for windows in light mode
 		bool explorerClearPane{ false };
 		bool shadowLift{ false };	// light mode readability lifts only dark backdrops, tinted toward the wallpaper
+		// Physical pixels per logical pixel, the system DPI / 96. The settings above are logical pixels, as at 100% scale.
+		float dpiScale{ 1.f };
 	} g_fluidGlass{};
 	inline bool g_explorerGlint{};
+	// Realistic glass: the green of the glass toward its edge, the Fresnel reflection and slow swells, on every shape.
+	inline bool g_realisticGlass{ true };
 	inline TaskbarGlass::Settings g_taskbarGlass{};
 
 	inline D2D1_COLOR_F g_color{};

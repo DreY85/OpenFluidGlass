@@ -29,7 +29,8 @@ namespace OpenGlass
 		D2D1_VECTOR_4F fgRim;		// rim light strength, shine exponent, light angle in radians, bezel profile
 		D2D1_VECTOR_4F fgFull;		// uv per pixel of the full-resolution copy (x, y), clarity, softness in pixels
 		D2D1_VECTOR_4F fgClearPane;
-		D2D1_VECTOR_4F fgLimit;		// longest refraction shift in pixels, unused
+		D2D1_VECTOR_4F fgLimit;		// longest refraction shift in pixels, pill flag, grain strength, shadow lift flag
+		D2D1_VECTOR_4F fgDpi;		// physical pixels per logical pixel, realistic glass flag, unused, unused
 	};
 
 	// 80 bytes/vertex：pos(2) + baseUV(2) + 8 samples packed into 4 float4

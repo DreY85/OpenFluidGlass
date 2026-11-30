@@ -607,7 +607,7 @@ begin
     'FluidGlassSoftness', 'FluidGlassItems', 'FluidGlassDialogs', 'FluidGlassClearLight', 'FluidGlassLightTint', 'FluidGlassGrain', 'FluidGlassGrainLight', 'FluidGlassShadowLift', 'FluidGlassExplorerClearPane', 'FluidGlassEngravedText', 'FluidGlassTitleTextStyle',
     'FluidGlassTextColorLight', 'FluidGlassTextColorDark', 'FluidGlassIconColorLight', 'FluidGlassIconColorDark',
     'FluidGlassSecondaryTextColorLight', 'FluidGlassSecondaryTextColorDark',
-    'FluidGlassExplorerGlint',
+    'FluidGlassExplorerGlint', 'FluidGlassRealistic',
     'FluidGlassTaskbarCustom', 'FluidGlassTaskbarBlur', 'FluidGlassTaskbarReadabilityDark', 'FluidGlassTaskbarReadabilityLight'
   ];
 

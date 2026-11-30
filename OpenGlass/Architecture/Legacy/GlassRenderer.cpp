@@ -448,6 +448,7 @@ HRESULT GlassRenderer::MyCDrawingContext_DrawGeometry(
 				g_params.optimization = Shared::g_blurOptimization;
 				g_params.explorer = reinterpreter.PaneSlot() != 0;
 				g_params.pill = reinterpreter.GetIsPill();
+				g_params.square = reinterpreter.GetIsSquare();
 				g_params.light = reinterpreter.GetIsLight();
 				g_params.explorerClearPane = GlassKernel::ReadExplorerPane(reinterpreter.PaneSlot());
 				if (colorSpaceIsScRGB)

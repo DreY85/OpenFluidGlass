@@ -679,14 +679,19 @@ HRESULT CD3DGlassRealizer::Render(
 		cbPS.fgRect = { geometryBounds.left, geometryBounds.top, geometryBounds.right, geometryBounds.bottom };
 		// Pass 2 samples the quarter-width buffer: u advances by 0.25 / quarterWidth per back-buffer pixel.
 		// A pill takes its own corner radius; by default more than any glass can hold, which the shader clamps to half the height.
-		cbPS.fgTex = { 0.25f / static_cast<float>(quarterWidth), 1.f / static_cast<float>(backBufferDesc.Height), params.pill ? fg.pillRadius : fg.radius, fg.enabled ? 1.f : 0.f };
+		// A window Windows draws with square corners (maximized, snapped) gets square glass.
+		// The settings are logical pixels. The shader takes the radius in physical ones.
+		const float cornerRadius = params.pill ? fg.pillRadius : params.square ? 0.f : fg.radius;
+		cbPS.fgTex = { 0.25f / static_cast<float>(quarterWidth), 1.f / static_cast<float>(backBufferDesc.Height), cornerRadius * fg.dpiScale, fg.enabled ? 1.f : 0.f };
 		cbPS.fgOptics = { fg.ior, fg.bezel, fg.thickness, fg.scale };
 		// Negative readability tells the shader the text is dark, so it lightens dark backdrops instead.
 		cbPS.fgLook = { fg.chroma, fg.saturation, material.readability, fg.gap };
 		cbPS.fgRim = { fg.rim, fg.shine, fg.lightDegrees * 3.14159265f / 180.f, static_cast<float>(fg.profile) };
 		cbPS.fgClearPane = params.explorerClearPane;
 		cbPS.fgLimit = { GetFluidGlassReach(), params.pill ? 1.f : 0.f, fg.enabled ? (params.light ? fg.grainLight : fg.grain) : 0.f, material.shadowLift ? 1.f : 0.f };
-		cbPS.fgFull = { 1.f / static_cast<float>(backBufferDesc.Width), 1.f / static_cast<float>(backBufferDesc.Height), fg.enabled ? material.clarity : 0.f, material.blur };
+		cbPS.fgFull = { 1.f / static_cast<float>(backBufferDesc.Width), 1.f / static_cast<float>(backBufferDesc.Height), fg.enabled ? material.clarity : 0.f, material.blur * fg.dpiScale };
+		// Never 0: the shader divides by it.
+		cbPS.fgDpi = { std::max(fg.dpiScale, 1.f), Shared::g_realisticGlass ? 1.f : 0.f, 0.f, 0.f };
 	}
 	if (memcmp(&m_cbPS, &cbPS, sizeof(cbPS)) != 0)
 	{
@@ -769,7 +774,7 @@ HRESULT CD3DGlassRealizer::Render(
 
 		if (fluidGlassSharp)
 		{
-			const float margin = std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f) + GetFluidGlassReach() + std::ceil(material.blur) + 2.f;
+			const float margin = std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f) + GetFluidGlassReach() + std::ceil(material.blur * fg.dpiScale) + 2.f;
 			D2D1_RECT_F copyBounds{
 				std::max(sampledBounds.left - margin, 0.f),
 				std::max(sampledBounds.top - margin, 0.f),
@@ -970,7 +975,10 @@ float CD3DGlassRealizer::GetFluidGlassReach()
 	float reach = std::ceil(std::min((fg.thickness + fg.gap) * fg.scale, 160.f));
 	// The textured profiles sample further than the bezel bends (Blur.Common.hlsli). Frosted blurs over a further 36 px
 	// beside its 3 px relief, a front bubble shows the backdrop up to 2.8 radii of 28 px away, and a kaleidoscope cell
-	// mirrors across its 78 px width.
+	// mirrors across its 78 px width. Cracked glass shows the backdrop up to 29 px off: a piece's own 8 px, a crack's
+	// bend and its fracture face. A fluted strip squeezes the backdrop from up to 58 px away and blurs it over a further
+	// 76 px across (LgFlutedBlur, the shader keeps the squeeze inside the rest). Ondulating moves it up to
+	// 25 px (23 px and 6% more for blue), Molten iridescent up to 30 px (24 px and 22% more for blue).
 	switch (fg.profile)
 	{
 	case 11:
@@ -980,8 +988,26 @@ float CD3DGlassRealizer::GetFluidGlassReach()
 	case 13:
 		reach = std::max(reach, 80.f);
 		break;
+	case 15:
+		reach += 29.f;
+		break;
+	case 16:
+		reach += 60.f + 76.f;
+		break;
+	case 17:
+		reach += 25.f;
+		break;
+	case 18:
+		reach += 30.f;
+		break;
 	}
-	return reach;
+	// Realistic glass adds slow swells that move the backdrop up to about 1.9 px.
+	if (Shared::g_realisticGlass)
+	{
+		reach += 2.f;
+	}
+	// The shifts above are logical pixels. DWM redraws and the shader clamps in physical ones.
+	return std::ceil(reach * fg.dpiScale);
 }
 
 float CD3DGlassRealizer::GetBlurExpansion()
@@ -998,7 +1024,7 @@ float CD3DGlassRealizer::GetBlurExpansion()
 		}
 		const auto& tray = Shared::g_taskbarGlass;
 		const float radius = tray.custom ? std::max(Shared::g_fluidGlass.softness, tray.blur100 / 100.f) : Shared::g_fluidGlass.softness;
-		return std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f) + GetFluidGlassReach() + std::ceil(radius) + 2.f;
+		return std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f) + GetFluidGlassReach() + std::ceil(radius * Shared::g_fluidGlass.dpiScale) + 2.f;
 	}
 	// Keep the existing conservative capture margin; the pass-local DWM kernel radius is ceil(σ × 2.3).
 	return std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f);

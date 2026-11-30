@@ -70,10 +70,19 @@ namespace OpenGlass::GlassKernel
 			m_flag.set(5, value);
 		}
 
-		unsigned PaneSlot() const { return static_cast<unsigned>(m_flag.to_ulong() >> 6); }
+		unsigned PaneSlot() const { return static_cast<unsigned>((m_flag.to_ulong() >> 6) & 255u); }
 		void SetPaneSlot(unsigned slot)
 		{
-			m_flag = (m_flag.to_ulong() & 63u) | ((slot & 511u) << 6);
+			m_flag = (m_flag.to_ulong() & ~(255ul << 6)) | ((slot & 255ul) << 6);
+		}
+		// Square glass: Windows draws this window without rounded corners (GlassKernel::HasSquareCorners).
+		bool GetIsSquare() const
+		{
+			return m_flag.test(14);
+		}
+		void SetIsSquare(bool value)
+		{
+			m_flag.set(14, value);
 		}
 
 		float ToFloat() const
@@ -115,6 +124,8 @@ namespace OpenGlass::GlassKernel
 	float GetColorizationOpacity(bool active, bool maximized);
 	D2D1_COLOR_F GetBaseColor(bool opaque, bool maximized);
 	unsigned ExplorerPaneSlot(const uDWM::CWindowData* data);
+	// True when Fluid Glass is on and Windows draws the window without rounded corners.
+	bool HasSquareCorners(uDWM::CTopLevelWindow* window);
 	D2D1_VECTOR_4F ReadExplorerPane(unsigned slot);
 	bool IsLightWindow(const uDWM::CWindowData* data);
 	bool IsClearLightWindow(const uDWM::CWindowData* data);

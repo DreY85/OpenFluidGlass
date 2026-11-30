@@ -41,7 +41,7 @@ namespace OpenGlass
 				{ L"FluidGlassScale", L"Refraction strength:", L"Multiplies the shift. 0 turns bending off.", L"Scale", 0.f, 5.f, 0.05f, 1.f, L"×" },
 				{ L"FluidGlassIor", L"Index of refraction:", L"How dense the glass is. Window glass is about 1.5.", L"Ior", 1.f, 3.f, 0.01f, 1.5f, L"" },
 				{ L"FluidGlassGap", L"Backdrop distance:", L"Extra depth that also shifts the flat area.", L"Gap", 0.f, 100.f, 1.f, 0.f, L"px" },
-				{ L"FluidGlassRadius", L"Corner radius:", L"Rounding of the glass corners.", L"Radius", 0.f, 60.f, 1.f, 8.f, L"px" },
+				{ L"FluidGlassRadius", L"Corner radius:", L"Rounding of the glass corners. On Windows 11 24H2 and later the windows take the same rounding. Windows uses 8 px.", L"Radius", 0.f, 60.f, 1.f, 8.f, L"px" },
 			} },
 			{ L"Blur", {
 				{ L"FluidGlassSoftness", L"Blur radius:", L"Blur of the backdrop seen through the glass. 0 is perfectly clear.", L"Softness", 0.f, 20.f, 0.5f, 1.5f, L"px" },
@@ -281,19 +281,25 @@ namespace OpenGlass
 				L"Circle: an even curve across the whole bezel.\n"
 				L"Lip: rises at the edge, then dips into a hollow.\n"
 				L"Bevel: straight slopes from every edge to the middle. A narrower bezel or thicker glass makes them steeper.\n"
-				L"Lens: a convex curve across the whole glass. Needs a glass thickness of about 100 px on large windows.\n"
+				L"Lens: a convex curve across the whole glass. Needs a glass thickness of about 100 px.\n"
 				L"Reeded: vertical ribs 24 px wide, each showing a narrow, squeezed strip of the backdrop.\n"
-				L"Concave: thin in the middle, shows the backdrop smaller. Needs about 100 px of thickness on large windows.\n"
+				L"Concave: thin in the middle, shows the backdrop smaller. Needs about 100 px of thickness.\n"
 				L"Cylinder: a glass rod along the long side, curved only across the short side.\n"
-				L"Fresnel: a lens cut into rings 40 px wide, so the glass stays thin.\n"
+				L"Fresnel: a lens cut into rings 40 px wide. Each ring is a small lens too, with a thin dark step and a lit line.\n"
 				L"Prism: an even tilt toward the light angle. With dispersion, edges behind it split into a rainbow.\n"
 				L"Waves: soft round ripples 64 px apart, spreading from the middle.\n"
 				L"Frosted: fine etched glass. Only the colours behind it come through, with small sparkles toward the light.\n"
 				L"Bubbles: air bubbles at three depths, blurred at the back, larger with soft shadows at the front.\n"
 				L"Kaleidoscope: the backdrop mirrored into small six-sided rosettes 68 px apart.\n"
 				L"Kaleidoscope, large, 12 slices: one kaleidoscope as big as the window, cut into 30 degree slices. Costs more GPU time.\n"
-				L"From Reeded on, the shapes keep the Squircle edge and add their pattern over the whole glass.");
-			// Sixteen lines take longer to read than the 5 seconds a tooltip normally stays.
+				L"Cracked glass: a web of cracks with depth. Each crack shows a bright fracture face that catches the light and bends the backdrop.\n"
+				L"Fluted: narrow strips 21 px wide, each squeezing the backdrop, lit on one side and shaded toward the other, with the backdrop blurred like a rough face.\n"
+				L"Ondulating: horizontal ribs 28 px tall that wave up and down. Each magnifies the backdrop, moves it sideways and smears it, so edges behind break into steps.\n"
+				L"Molten iridescent: melted swells that bend the backdrop up to 24 px, a rainbow film like oil or soap, and glints from a light fixed to the screen.\n"
+				L"From Reeded on, the shapes keep the Squircle edge and add their pattern over the whole glass.\n"
+				L"Lens, Concave, Cylinder and Fresnel keep the same slope on windows taller than 600 px.\n"
+				L"All sizes are pixels at 100% display scale. They grow with the Windows scale of the main display.");
+			// Twenty-two lines take longer to read than the 5 seconds a tooltip normally stays.
 			shapesInfo->Bind(wxEVT_ENTER_WINDOW, [](wxMouseEvent& event)
 			{
 				wxToolTip::SetAutoPop(30000);
@@ -321,11 +327,18 @@ namespace OpenGlass
 			profiles.Add(L"Bubbles (air bubbles at three depths)");
 			profiles.Add(L"Kaleidoscope (small mirrored rosettes)");
 			profiles.Add(L"Kaleidoscope, large, 12 slices");
+			profiles.Add(L"Cracked glass (a web of cracks with depth)");
+			profiles.Add(L"Fluted (narrow strips, light and shadow)");
+			profiles.Add(L"Ondulating (waving ribs, the backdrop in steps)");
+			profiles.Add(L"Molten iridescent (melted swells, rainbow film)");
 			profile = new wxChoice(panel, wxID_ANY, wxDefaultPosition, wxDefaultSize, profiles);
 			profile->SetToolTip(L"Point at the i on the left for what every shape does.");
 			row->Add(profile, 1, wxALIGN_CENTER_VERTICAL);
 			generalGroup->Add(row, 0, wxEXPAND | wxALL, 4);
 		}
+		auto* realistic = new wxCheckBox(panel, wxID_ANY, L"Realistic glass");
+		realistic->SetToolTip(L"On every shape: the edge and the steep bezel turn slightly green, as thick window glass does, the bezel reflects more of the room at a grazing angle (Fresnel), and slow swells move the backdrop by up to 2 px, as in float glass. Cracked glass keeps its green either way.");
+		generalGroup->Add(realistic, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
 
 		std::vector<std::pair<wxButton*, const FluidGlassPreset*>> presetButtons;
 		{
@@ -662,7 +675,7 @@ namespace OpenGlass
 			LayoutWrappingPage(panel);
 		};
 
-		auto load = [rows, enabled, items, dialogs, clearLight, glint, shadowLift, clearPane, engrave, profile, showValue, showTextEffects]()
+		auto load = [rows, enabled, items, dialogs, clearLight, glint, shadowLift, clearPane, engrave, profile, realistic, showValue, showTextEffects]()
 		{
 			for (auto& row : *rows)
 			{
@@ -682,7 +695,8 @@ namespace OpenGlass
 			const DWORD style = ReadFluidGlassDword(L"FluidGlassEngravedText", 0);
 			engrave->SetSelection(style == 2 || style == 3 ? static_cast<int>(style) : style != 0 ? 1 : 0);
 			showTextEffects(engrave->GetSelection() == 0);
-			profile->SetSelection(static_cast<int>(std::min(ReadFluidGlassDword(L"FluidGlassProfile", 0), 14ul)));
+			profile->SetSelection(static_cast<int>(std::min(ReadFluidGlassDword(L"FluidGlassProfile", 0), 18ul)));
+			realistic->SetValue(ReadFluidGlassDword(L"FluidGlassRealistic", 1) != 0);
 		};
 		load();
 
@@ -768,6 +782,12 @@ namespace OpenGlass
 			NotifyFluidGlassChange();
 			SetStatusText(L"Fluid Glass: bezel shape applied");
 		});
+		realistic->Bind(wxEVT_CHECKBOX, [this, realistic](wxCommandEvent&)
+		{
+			WriteFluidGlassDword(L"FluidGlassRealistic", realistic->GetValue() ? 1 : 0);
+			NotifyFluidGlassChange();
+			SetStatusText(realistic->GetValue() ? L"Realistic glass: on" : L"Realistic glass: off");
+		});
 
 		resetButton->Bind(wxEVT_BUTTON, [this, rows, load, colorRows, loadColors](wxCommandEvent&)
 		{
@@ -777,6 +797,7 @@ namespace OpenGlass
 			}
 			WriteFluidGlassDword(L"FluidGlassProfile", 0);
 			WriteFluidGlassDword(L"FluidGlassExplorerGlint", 0);
+			WriteFluidGlassDword(L"FluidGlassRealistic", 1);
 			WriteFluidGlassDword(L"FluidGlassExplorerClearPane", 0);
 			WriteFluidGlassDword(L"FluidGlassEngravedText", 0);
 			WriteFluidGlassDword(L"FluidGlassTitleTextStyle", 0);
@@ -869,7 +890,7 @@ namespace OpenGlass
 			{
 				WriteFluidGlassDword(row.parameter->name, read(row.parameter->name, EncodeFluidGlassValue(*row.parameter, row.parameter->defaultValue)));
 			}
-			WriteFluidGlassDword(L"FluidGlassProfile", std::min(read(L"FluidGlassProfile", 0), 14ul));
+			WriteFluidGlassDword(L"FluidGlassProfile", std::min(read(L"FluidGlassProfile", 0), 18ul));
 			const DWORD style = read(L"FluidGlassEngravedText", MAXDWORD);
 			if (style <= 3) WriteFluidGlassDword(L"FluidGlassEngravedText", style);
 			NotifyFluidGlassChange();
@@ -907,7 +928,8 @@ namespace OpenGlass
 			}
 			static constexpr PCWSTR profiles[]{ L"squircle", L"circle", L"lip", L"bevel", L"lens", L"reeded",
 				L"concave", L"cylinder", L"fresnel", L"prism", L"waves", L"frosted", L"bubbles", L"kaleidoscope",
-				L"kaleidoscope-large-12" };
+				L"kaleidoscope-large-12", L"cracked-glass", L"fluted", L"ondulating",
+				L"molten-iridescent" };
 			text << L"-Profile " << profiles[std::clamp(profile->GetSelection(), 0, static_cast<int>(std::size(profiles)) - 1)];
 			if (wxTheClipboard->Open())
 			{

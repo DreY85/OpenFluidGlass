@@ -1303,6 +1303,46 @@
       "type": "HRESULT (*)()"
     },
     {
+      "name": "Symbol_CTopLevelWindow_GetRadiusFromCornerStyle",
+      "id": "CTopLevelWindow::GetRadiusFromCornerStyle",
+      "bindings": [
+        {
+          "symbol_names": [
+            "private: float __cdecl CTopLevelWindow::GetRadiusFromCornerStyle(void) __ptr64"
+          ],
+          "min_inclusive": {
+            "build": 26100,
+            "revision": 9279
+          },
+          "max_exclusive": null
+        }
+      ],
+      "requirement": "optional",
+      "kind": "raw",
+      "type": "float (*)(CTopLevelWindow*)",
+      "notes": "Returns the logical corner radius for GetEffectiveCornerStyle: 8.0 for styles 2 and 4, 4.0 for style 3, otherwise 0. Its only callers are GetFloatCornerRadiusForCurrentStyle (UpdateWindowVisuals, CCaptureBorderVisual::UpdateRectFromWindow) and GetDpiAdjustedFloatCornerRadius, which multiplies by the window DPI over 96 (CTopLevelWindow3D::UpdateAnimatedResources). GetShadowStyle reads the corner style, not the radius. Checked by disassembly on 26100.9974. The binding starts after the last revision in the built-in catalog (26100.9278), so its records keep their resolution contract. Catalogued revisions need the catalog collected again before this binding can cover them."
+    },
+    {
+      "name": "Symbol_CTopLevelWindow_GetFloatCornerRadiusForCurrentStyle",
+      "id": "CTopLevelWindow::GetFloatCornerRadiusForCurrentStyle",
+      "bindings": [
+        {
+          "symbol_names": [
+            "public: float __cdecl CTopLevelWindow::GetFloatCornerRadiusForCurrentStyle(void) __ptr64"
+          ],
+          "min_inclusive": {
+            "build": 26100,
+            "revision": 9279
+          },
+          "max_exclusive": null
+        }
+      ],
+      "requirement": "optional",
+      "kind": "raw",
+      "type": "float (*)(CTopLevelWindow*)",
+      "notes": "The corner radius DWM draws a window with, in logical pixels: 0 when the window is maximized (state bit 0x20) or snapped (CWindowData flag 0x1000 at +0x7C, the same test as IsMaximizedOrSnapped), otherwise GetRadiusFromCornerStyle. It only reads the window and its data, and does not check the data pointer for null. Checked by disassembly on 26100.9974. The binding starts after the last revision in the built-in catalog (26100.9278), for the same reason as GetRadiusFromCornerStyle."
+    },
+    {
       "name": "Symbol_SetMargin",
       "id": "SetMargin",
       "bindings": [

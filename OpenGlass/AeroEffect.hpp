@@ -12,6 +12,7 @@ namespace OpenGlass
 		float blurBalance;
 		D2D1_VECTOR_4F explorerClearPane{};
 		bool pill{ false };	// Fluid Glass: cut to a fully rounded outline (Direct3D only)
+		bool square{ false };	// Fluid Glass: Windows draws the window with square corners, so the glass has none (Direct3D only)
 		bool light{ false };	// Fluid Glass: the window draws dark text, so readability lightens instead (Direct3D only)
 		bool explorer{ false };
 	};

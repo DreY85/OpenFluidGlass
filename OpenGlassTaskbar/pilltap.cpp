@@ -101,6 +101,18 @@ namespace
 		// Once any TAP of this copy has the taskbar, the others stop looking.
 		HRESULT STDMETHODCALLTYPE OnVisualTreeChange(ParentChildRelation relation, VisualElement element, VisualMutationType mutation) override
 		{
+			if (mutation == Add)
+			{
+				// Diagnostics for a TAP that never finds the taskbar: do additions reach it at all, and does it still look?
+				const unsigned adds = ++m_adds;
+				if (adds == 1 || adds == 10 || adds == 100 || adds == 1000 || adds == 10000)
+					Log(Who() + std::to_wstring(adds) + L" additions, " + std::to_wstring(m_checked.size()) + L" parents checked" + (g_found ? L", taskbar already found" : L""));
+				if (!m_started && !g_found && relation.Parent && m_checked.size() >= 4000 && !m_limitLogged)
+				{
+					m_limitLogged = true;
+					Log(Who() + L"4000 parents checked, this TAP stops looking");
+				}
+			}
 			if (mutation == Add && !m_started && !g_found && relation.Parent && m_checked.size() < 4000 && m_checked.insert(relation.Parent).second)
 			{
 				Find(relation.Parent);
@@ -114,17 +126,27 @@ namespace
 		}
 
 	private:
+		std::wstring Who() const
+		{
+			return L"connection " + std::to_wstring(m_connection) + L", thread " + std::to_wstring(GetCurrentThreadId()) + L": ";
+		}
+		// Logs the first time each way out of Find is taken, so a silent stop shows in the log.
+		void Missed(int reason, const wchar_t* what)
+		{
+			if (!m_missed[reason]++) Log(Who() + L"find stopped, " + what);
+		}
+
 		// Climbs from a parent that just gained a child; if it sits in the taskbar, reads the taskbar's parts.
 		void Find(InstanceHandle handle)
 		{
 			try
 			{
 				IXamlDiagnostics* diagnostics{};
-				if (FAILED(m_site->QueryInterface(__uuidof(IXamlDiagnostics), reinterpret_cast<void**>(&diagnostics)))) return;
+				if (FAILED(m_site->QueryInterface(__uuidof(IXamlDiagnostics), reinterpret_cast<void**>(&diagnostics)))) { Missed(0, L"no IXamlDiagnostics"); return; }
 				winrt::Windows::Foundation::IInspectable object;
 				const HRESULT hr = diagnostics->GetIInspectableFromHandle(handle, reinterpret_cast<::IInspectable**>(winrt::put_abi(object)));
 				diagnostics->Release();
-				if (FAILED(hr) || !object) return;
+				if (FAILED(hr) || !object) { Missed(1, L"no object for the handle"); return; }
 				auto current = object.try_as<wux::DependencyObject>();
 				wux::DependencyObject top{ nullptr };
 				bool taskbar = false;
@@ -135,17 +157,22 @@ namespace
 					top = current;
 					current = wux::Media::VisualTreeHelper::GetParent(current);
 				}
-				if (!top) return;
+				if (!top) { Missed(2, L"not a DependencyObject"); return; }
 				// The roots XAML lists when the TAP attaches are already in place, not being added, so each
 				// new root is searched downwards once in case it holds the taskbar. On build 26200 the
 				// taskbar's island is not among them, and the host's nudge brings an addition inside it,
 				// which names the taskbar on the way up.
-				if (!taskbar && !m_roots.insert(winrt::get_abi(top)).second) return;
+				if (!taskbar && !m_roots.insert(winrt::get_abi(top)).second) { Missed(3, L"root already searched"); return; }
 				m_frame = m_fill = m_stroke = m_repeater = m_trayGrid = nullptr;
 				m_nodes = 0;
 				Collect(top, 0);
 				if (m_frame && m_fill && m_repeater && m_trayGrid) { if (!g_found.exchange(true)) Start(); }
 				else if (taskbar) Log(L"taskbar found but parts missing");
+				else if (m_rootsLogged < 8)
+				{
+					++m_rootsLogged;
+					Log(Who() + L"searched root " + std::wstring(winrt::get_class_name(top)) + L" (" + std::to_wstring(m_nodes) + L" nodes), no taskbar");
+				}
 			}
 			catch (...) { Log(L"find threw"); }
 		}
@@ -170,6 +197,18 @@ namespace
 		void Start()
 		{
 			m_started = true;
+			// A TAP copy loaded earlier into this explorer (the host restarted) may publish already. The first copy to
+			// publish takes this explorer's single token and keeps it, so a later copy stays idle instead of writing the
+			// same memory and styling the same taskbar twice. A semaphore, not a mutex: a mutex lets the thread that owns
+			// it take it again, and every copy finds the taskbar on the taskbar's own thread.
+			wchar_t publisher[96];
+			PillEventName(publisher, GetCurrentProcessId(), L"Publisher");
+			m_publisher = CreateSemaphoreW(nullptr, 1, 1, publisher);
+			if (!m_publisher || WaitForSingleObject(m_publisher, 0) != WAIT_OBJECT_0)
+			{
+				Log(L"taskbar found, but another TAP copy publishes it, this one stays idle (" + Who().substr(0, Who().size() - 2) + L")");
+				return;
+			}
 			m_mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(PillShare), PillShareName);
 			m_share = m_mapping ? static_cast<PillShare*>(MapViewOfFile(m_mapping, FILE_MAP_WRITE, 0, 0, sizeof(PillShare))) : nullptr;
 			Log(std::wstring(m_share ? L"taskbar found, publishing" : L"taskbar found, shared memory failed") + L" (connection " + std::to_wstring(m_connection) + L", thread " + std::to_wstring(GetCurrentThreadId()) + L")");
@@ -957,6 +996,11 @@ namespace
 		int m_nodes{};
 		bool m_started{};
 		int m_connection{};	// the XAML endpoint this TAP came through, for the log
+		unsigned m_adds{};	// additions seen, for the log
+		unsigned m_missed[4]{};	// how often each way out of Find was taken
+		int m_rootsLogged{};
+		bool m_limitLogged{};
+		HANDLE m_publisher{};	// this explorer's publisher token, taken by the TAP that publishes
 		bool m_published{};
 		bool m_updateFailed{};
 		bool m_iconsSized{};
