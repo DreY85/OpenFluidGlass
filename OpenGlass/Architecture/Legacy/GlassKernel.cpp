@@ -74,6 +74,22 @@ namespace OpenGlass::GlassKernel
 			rect.right >= info.rcMonitor.right && rect.bottom >= info.rcMonitor.bottom;
 	}
 
+	// A tooltip or a small popup (Shared::FluidGlassSettings::IsSmallGlass). The taskbar pill, marked by
+	// AccentOverrider's own accent flag 0x80000000, never is one.
+	bool IsSmallWindow(uDWM::CTopLevelWindow* window)
+	{
+		const auto data = window ? window->GetData() : nullptr;
+		if (!data || (data->GetAccentPolicy()->AccentFlags & 0x80000000))
+		{
+			return false;
+		}
+		const RECT rect = data->GetWindowRect();
+		// DWM asks about this window here anyway, so this is where the monitor scales are read again, at most every 2 s.
+		Shared::RefreshMonitorScales(false);
+		const float scale = Shared::GetMonitorScale(static_cast<float>(rect.left + rect.right) * 0.5f, static_cast<float>(rect.top + rect.bottom) * 0.5f);
+		return Shared::g_fluidGlass.IsSmallGlass(static_cast<float>(rect.right - rect.left), static_cast<float>(rect.bottom - rect.top), scale);
+	}
+
 	void RedrawTopLevelWindow(uDWM::CTopLevelWindow* window, bool deepRedraw)
 	{
 		if (window)
@@ -334,6 +350,11 @@ float GlassKernel::MyCTopLevelWindow_GetRadiusFromCornerStyle(uDWM::CTopLevelWin
 	if (CoversItsMonitor(This))
 	{
 		return 0.f;
+	}
+	// A tooltip or a small popup keeps the corners Windows gives it, as its glass stays plain.
+	if (IsSmallWindow(This))
+	{
+		return radius;
 	}
 	return radius * (fg.radius / 8.f);
 }
@@ -759,7 +780,7 @@ void GlassKernel::Update(GlassEngine::UpdateType type)
 		fg.lightDegrees = fgValue(L"FluidGlassLight", 360.f - 135.f) - 360.f;
 		fg.radius = std::clamp(fgValue(L"FluidGlassRadius", 8.f), 0.f, 200.f);
 		fg.pillRadius = std::clamp(fgValue(L"FluidGlassPillRadius", 1000.f), 0.f, 1000.f);
-		fg.profile = std::min(GlassEngine::GetDwordFromRegistry(L"FluidGlassProfile", 0), 18ul);
+		fg.profile = std::min(GlassEngine::GetDwordFromRegistry(L"FluidGlassProfile", 0), 20ul);
 		fg.clarity = std::clamp(fgValue(L"FluidGlassClarity", 0.75f), 0.f, 1.f);
 		fg.softness = std::clamp(fgValue(L"FluidGlassSoftness", 1.5f), 0.f, 20.f);
 		fg.clearLight = GlassEngine::GetDwordFromRegistry(L"FluidGlassClearLight", 0) != 0;
@@ -777,6 +798,7 @@ void GlassKernel::Update(GlassEngine::UpdateType type)
 			const double dpiScale = desktopManager ? desktopManager->GetDPIValue() : 1.0;
 			fg.dpiScale = dpiScale >= 1.0 && dpiScale <= 5.0 ? static_cast<float>(dpiScale) : 1.f;
 		}
+		Shared::RefreshMonitorScales(true);
 		Shared::g_taskbarGlass = TaskbarGlass::Load([](PCWSTR name, DWORD fallback) {
 			return GlassEngine::GetDwordFromRegistry(name, fallback);
 		});

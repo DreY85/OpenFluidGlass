@@ -237,6 +237,7 @@ namespace OpenGlass
 		parentSizer->Add(btnSizer, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, FromDIP(12));
 		m_btnUpdate->Hide();
 		RefreshUpdateNotice();
+		CallAfter([this] { PromptCrashGuard(); });
 	}
 
 	void MainFrame::SetStatusText(const wxString& text, int)

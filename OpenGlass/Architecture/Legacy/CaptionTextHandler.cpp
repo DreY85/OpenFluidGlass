@@ -565,17 +565,62 @@ namespace
 {
 	static_assert(sizeof(DWRITE_MATRIX) == sizeof(D2D1_MATRIX_3X2_F));
 
-	// Collects the outlines of a text layout as D2D geometry, placed and snapped the way DrawTextLayout places the
-	// glyphs. It lives on the stack for one IDWriteTextLayout::Draw call, so it does not count references.
-	class TextOutlineCollector final : public IDWriteTextRenderer
+	// One glyph run of a title, placed and snapped the way DrawTextLayout places it. The edges of a title are made from
+	// these runs alone, so equal runs drawn the same way get equal edges.
+	struct PlacedGlyphRun
+	{
+		winrt::com_ptr<IDWriteFontFace> face{};
+		float emSize{};
+		BOOL sideways{};
+		UINT32 bidiLevel{};
+		D2D1_POINT_2F baseline{};
+		std::vector<UINT16> indices{};
+		std::vector<float> advances{};
+		std::vector<DWRITE_GLYPH_OFFSET> offsets{};
+
+		// Kept runs stand relative to the first run of their title, so a thousandth of a pixel is float rounding.
+		bool SameAs(const PlacedGlyphRun& other) const
+		{
+			return std::abs(baseline.x - other.baseline.x) <= 1e-3f && std::abs(baseline.y - other.baseline.y) <= 1e-3f && SameGlyphs(other);
+		}
+		// The same letters, wherever they stand.
+		bool SameGlyphs(const PlacedGlyphRun& other) const
+		{
+			if (
+				emSize != other.emSize || sideways != other.sideways || bidiLevel != other.bidiLevel ||
+				indices != other.indices || advances != other.advances || offsets.size() != other.offsets.size()
+			)
+			{
+				return false;
+			}
+			for (size_t i = 0; i < offsets.size(); i++)
+			{
+				if (offsets[i].advanceOffset != other.offsets[i].advanceOffset || offsets[i].ascenderOffset != other.offsets[i].ascenderOffset)
+				{
+					return false;
+				}
+			}
+			if (face.get() == other.face.get())
+			{
+				return true;
+			}
+			// DirectWrite may hand out the same font as two objects.
+			winrt::com_ptr<IDWriteFontFace5> face5{};
+			return SUCCEEDED(face->QueryInterface(face5.put())) && face5->Equals(other.face.get());
+		}
+	};
+
+	// Records the glyph runs of a text layout, placed and snapped the way DrawTextLayout places the glyphs. It lives on
+	// the stack for one IDWriteTextLayout::Draw call, so it does not count references.
+	class GlyphRunRecorder final : public IDWriteTextRenderer
 	{
 	public:
-		TextOutlineCollector(ID2D1Factory* factory, ID2D1DeviceContext* context, D2D1_DRAW_TEXT_OPTIONS options) :
-			m_factory{ factory }, m_context{ context }, m_options{ options }
+		GlyphRunRecorder(ID2D1DeviceContext* context, D2D1_DRAW_TEXT_OPTIONS options) :
+			m_context{ context }, m_options{ options }
 		{
 		}
 
-		std::vector<winrt::com_ptr<ID2D1TransformedGeometry>> runs{};
+		std::vector<PlacedGlyphRun> runs{};
 
 		IFACEMETHODIMP QueryInterface(REFIID riid, void** object) override
 		{
@@ -620,28 +665,22 @@ namespace
 			{
 				return S_OK;
 			}
-			winrt::com_ptr<ID2D1PathGeometry> outline{};
-			winrt::com_ptr<ID2D1GeometrySink> sink{};
-			HRESULT hr = m_factory->CreatePathGeometry(outline.put());
-			if (SUCCEEDED(hr)) hr = outline->Open(sink.put());
-			if (FAILED(hr)) return hr;
-			sink->SetFillMode(D2D1_FILL_MODE_WINDING);
-			hr = glyphRun->fontFace->GetGlyphRunOutline(
-				glyphRun->fontEmSize,
-				glyphRun->glyphIndices,
-				glyphRun->glyphAdvances,
-				glyphRun->glyphOffsets,
-				glyphRun->glyphCount,
-				glyphRun->isSideways,
-				glyphRun->bidiLevel % 2,
-				sink.get()
-			);
-			if (SUCCEEDED(hr)) hr = sink->Close();
-			if (FAILED(hr)) return hr;
-			winrt::com_ptr<ID2D1TransformedGeometry> placed{};
-			hr = m_factory->CreateTransformedGeometry(outline.get(), D2D1::Matrix3x2F::Translation(baselineOriginX, baselineOriginY), placed.put());
-			if (FAILED(hr)) return hr;
-			runs.emplace_back(std::move(placed));
+			PlacedGlyphRun run{};
+			run.face.copy_from(glyphRun->fontFace);
+			run.emSize = glyphRun->fontEmSize;
+			run.sideways = glyphRun->isSideways;
+			run.bidiLevel = glyphRun->bidiLevel;
+			run.baseline = D2D1::Point2F(baselineOriginX, baselineOriginY);
+			run.indices.assign(glyphRun->glyphIndices, glyphRun->glyphIndices + glyphRun->glyphCount);
+			if (glyphRun->glyphAdvances)
+			{
+				run.advances.assign(glyphRun->glyphAdvances, glyphRun->glyphAdvances + glyphRun->glyphCount);
+			}
+			if (glyphRun->glyphOffsets)
+			{
+				run.offsets.assign(glyphRun->glyphOffsets, glyphRun->glyphOffsets + glyphRun->glyphCount);
+			}
+			runs.emplace_back(std::move(run));
 			return S_OK;
 		}
 		IFACEMETHODIMP DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*, IUnknown*) override { return S_OK; }
@@ -653,10 +692,158 @@ namespace
 		}
 
 	private:
-		ID2D1Factory* m_factory;
 		ID2D1DeviceContext* m_context;
 		D2D1_DRAW_TEXT_OPTIONS m_options;
 	};
+
+	// The outlines of recorded runs as one geometry. The run geometries stay next to the group, which only refers to them.
+	struct LetterOutlines
+	{
+		std::vector<winrt::com_ptr<ID2D1TransformedGeometry>> runs{};
+		winrt::com_ptr<ID2D1GeometryGroup> group{};
+	};
+	LetterOutlines BuildLetterOutlines(ID2D1Factory* factory, const std::vector<PlacedGlyphRun>& runs)
+	{
+		LetterOutlines outlines{};
+		for (const auto& run : runs)
+		{
+			winrt::com_ptr<ID2D1PathGeometry> outline{};
+			winrt::com_ptr<ID2D1GeometrySink> sink{};
+			winrt::com_ptr<ID2D1TransformedGeometry> placed{};
+			if (FAILED(factory->CreatePathGeometry(outline.put())) || FAILED(outline->Open(sink.put())))
+			{
+				return {};
+			}
+			sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+			if (
+				FAILED(run.face->GetGlyphRunOutline(
+					run.emSize,
+					run.indices.data(),
+					run.advances.empty() ? nullptr : run.advances.data(),
+					run.offsets.empty() ? nullptr : run.offsets.data(),
+					static_cast<UINT32>(run.indices.size()),
+					run.sideways,
+					run.bidiLevel % 2,
+					sink.get()
+				)) ||
+				FAILED(sink->Close()) ||
+				FAILED(factory->CreateTransformedGeometry(outline.get(), D2D1::Matrix3x2F::Translation(run.baseline.x, run.baseline.y), placed.put()))
+			)
+			{
+				return {};
+			}
+			outlines.runs.emplace_back(std::move(placed));
+		}
+		std::vector<ID2D1Geometry*> geometries{};
+		for (const auto& run : outlines.runs)
+		{
+			geometries.push_back(run.get());
+		}
+		if (geometries.empty() || FAILED(factory->CreateGeometryGroup(D2D1_FILL_MODE_WINDING, geometries.data(), static_cast<UINT32>(geometries.size()), outlines.group.put())))
+		{
+			outlines.group = nullptr;
+		}
+		return outlines;
+	}
+
+	// The rim (style 4) and the inner wall (style 3) take a widen and a boolean combine of every letter outline. That is
+	// too slow to redo on each draw: uDWM redraws a title on every focus, size or state change, and with the rim DWM
+	// showed no new frame for 80-300 ms after each change. So every finished edge stays here as a geometry realization,
+	// found again by its glyph runs and by the drawing state it was made for. The most recently drawn come first.
+	// uDWM draws the same title at many places (one atlas row after another), so an edge is made around the baseline of
+	// its first run and drawn moved to where the title stands. The runs are kept relative to that baseline, and only the
+	// scale part of the transform counts.
+	struct TitleEdge
+	{
+		int style{};
+		std::vector<PlacedGlyphRun> runs{};
+		D2D1_MATRIX_3X2_F transform{};
+		float dpiX{}, dpiY{};
+		D2D1_POINT_2F step{};
+		// Held, so that no later device can take its address while an edge made on it is kept.
+		winrt::com_ptr<ID2D1Device> device{};
+		winrt::com_ptr<ID2D1GeometryRealization> realization{};
+	};
+	constexpr size_t c_titleEdgeCount{ 32 };
+	std::mutex g_titleEdgeLock{};
+	std::list<TitleEdge> g_titleEdges{};
+
+	bool SameRuns(const std::vector<PlacedGlyphRun>& a, const std::vector<PlacedGlyphRun>& b)
+	{
+		if (a.size() != b.size())
+		{
+			return false;
+		}
+		for (size_t i = 0; i < a.size(); i++)
+		{
+			if (!a[i].SameAs(b[i]))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+	// Call with g_titleEdgeLock held.
+	winrt::com_ptr<ID2D1GeometryRealization> FindTitleEdge(const TitleEdge& wanted)
+	{
+		const auto& m = wanted.transform;
+		for (auto it = g_titleEdges.begin(); it != g_titleEdges.end(); ++it)
+		{
+			const auto& t = it->transform;
+			if (
+				it->style == wanted.style && it->device.get() == wanted.device.get() &&
+				it->dpiX == wanted.dpiX && it->dpiY == wanted.dpiY &&
+				it->step.x == wanted.step.x && it->step.y == wanted.step.y &&
+				t._11 == m._11 && t._12 == m._12 && t._21 == m._21 && t._22 == m._22 &&
+				SameRuns(it->runs, wanted.runs)
+			)
+			{
+				g_titleEdges.splice(g_titleEdges.begin(), g_titleEdges, it);
+				return g_titleEdges.front().realization;
+			}
+		}
+		return nullptr;
+	}
+
+	// Temporary diagnostics for the minimize pause of 2026-12-03, remove before the release: how often a kept edge was
+	// found, and what differs between a new edge and the nearest kept one with the same letters.
+	size_t g_titleEdgeHits{};
+	void DescribeNearestTitleEdge(const TitleEdge& wanted, wchar_t* text, size_t size)
+	{
+		for (const auto& kept : g_titleEdges)
+		{
+			if (kept.style != wanted.style || kept.runs.size() != wanted.runs.size())
+			{
+				continue;
+			}
+			bool sameLetters = true;
+			for (size_t i = 0; i < kept.runs.size() && sameLetters; i++)
+			{
+				sameLetters = kept.runs[i].SameGlyphs(wanted.runs[i]);
+			}
+			if (!sameLetters)
+			{
+				continue;
+			}
+			const float dx = wanted.runs.front().baseline.x - kept.runs.front().baseline.x;
+			const float dy = wanted.runs.front().baseline.y - kept.runs.front().baseline.y;
+			float spread{};
+			for (size_t i = 0; i < kept.runs.size(); i++)
+			{
+				spread = (std::max)(spread, std::abs(wanted.runs[i].baseline.x - kept.runs[i].baseline.x - dx));
+				spread = (std::max)(spread, std::abs(wanted.runs[i].baseline.y - kept.runs[i].baseline.y - dy));
+			}
+			const auto& t = kept.transform;
+			swprintf_s(
+				text, size,
+				L"same letters kept, moved by (%.3f, %.3f) with spread %.3f, kept transform [%.3f %.3f %.3f %.3f %.2f %.2f], kept dpi %.0f/%.0f, kept step (%.2f, %.2f), device %s",
+				dx, dy, spread, t._11, t._12, t._21, t._22, t._31, t._32, kept.dpiX, kept.dpiY, kept.step.x, kept.step.y,
+				kept.device.get() == wanted.device.get() ? L"same" : L"other"
+			);
+			return;
+		}
+		swprintf_s(text, size, L"no kept edge with the same letters");
+	}
 }
 
 void CaptionTextHandler::MyID2D1DeviceContext_DrawTextLayout(
@@ -715,6 +902,7 @@ void CaptionTextHandler::MyID2D1DeviceContext_DrawTextLayout(
 	// Fluid Glass text style, drawn behind the letters one physical pixel away, like the File Explorer labels.
 	// Engraved: one edge, under the letters in light mode and above them in dark mode, light under dark ink.
 	// Etched: a dark edge above and a light edge under the letters.
+	// Etched with rim (4): a one pixel rim all around the letters under one edge of the etched cut.
 	const bool textStyle = fluidGlass && g_titleTextStyle;
 	float dpiX{ 96.f }, dpiY{ 96.f };
 	This->GetDpi(&dpiX, &dpiY);
@@ -733,6 +921,176 @@ void CaptionTextHandler::MyID2D1DeviceContext_DrawTextLayout(
 	// Directional incision with light ink, as in dark mode: white letters leave no room for a brighter wall beside
 	// them, and a dark edge outside them vanishes on dark glass. The shadow wall goes inside the letters instead.
 	const bool innerShadow = textStyle && g_titleTextStyle == 3 && !darkInk;
+	// The edge of the letters drawn at at that a moved copy of the text cannot draw, ready to draw: the rim for style 4,
+	// the inner wall for style 3. Taken from g_titleEdges when the same runs were drawn the same way before, else made
+	// from the letter outlines and kept there.
+	const auto titleEdge = [&](D2D1_POINT_2F at, int style, D2D1_POINT_2F& anchor)
+	{
+		winrt::com_ptr<ID2D1GeometryRealization> realization{};
+		winrt::com_ptr<ID2D1Factory> factory{};
+		winrt::com_ptr<ID2D1DeviceContext1> context1{};
+		TitleEdge wanted{};
+		This->GetFactory(factory.put());
+		This->GetDevice(wanted.device.put());
+		if (!factory || !wanted.device || FAILED(This->QueryInterface(context1.put())))
+		{
+			return realization;
+		}
+		GlyphRunRecorder recorder{ This, options };
+		if (FAILED(textLayout->Draw(nullptr, &recorder, at.x, at.y)) || recorder.runs.empty())
+		{
+			return realization;
+		}
+		wanted.style = style;
+		wanted.runs = std::move(recorder.runs);
+		anchor = wanted.runs.front().baseline;
+		for (auto& run : wanted.runs)
+		{
+			run.baseline.x -= anchor.x;
+			run.baseline.y -= anchor.y;
+		}
+		This->GetTransform(&wanted.transform);
+		wanted.dpiX = dpiX;
+		wanted.dpiY = dpiY;
+		wanted.step = style == 3 ? step : D2D1::Point2F();
+
+		std::scoped_lock lock{ g_titleEdgeLock };
+		realization = FindTitleEdge(wanted);
+		if (realization)
+		{
+			g_titleEdgeHits++;
+			return realization;
+		}
+		// Temporary diagnostics, remove before the release.
+		auto mark = std::chrono::steady_clock::now();
+		const auto lap = [&mark]()
+		{
+			const auto now = std::chrono::steady_clock::now();
+			const double spent = std::chrono::duration<double, std::milli>(now - mark).count();
+			mark = now;
+			return spent;
+		};
+		double outlinesMs{}, widenMs{}, combineMs{}, realizationMs{};
+		const auto outlines = BuildLetterOutlines(factory.get(), wanted.runs);
+		outlinesMs = lap();
+		const float tolerance = D2D1::ComputeFlatteningTolerance(wanted.transform, dpiX, dpiY);
+		winrt::com_ptr<ID2D1PathGeometry> edge{};
+		winrt::com_ptr<ID2D1GeometrySink> edgeSink{};
+		if (
+			!outlines.group ||
+			FAILED(factory->CreatePathGeometry(edge.put())) ||
+			FAILED(edge->Open(edgeSink.put()))
+		)
+		{
+			return realization;
+		}
+		if (style == 4)
+		{
+			// The letters grow by one pixel with round joins, and the rim is the part they add.
+			winrt::com_ptr<ID2D1StrokeStyle> round{};
+			winrt::com_ptr<ID2D1PathGeometry> grown{};
+			winrt::com_ptr<ID2D1GeometrySink> grownSink{};
+			if (
+				FAILED(factory->CreateStrokeStyle(
+					D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND),
+					nullptr, 0, round.put())) ||
+				FAILED(factory->CreatePathGeometry(grown.put())) ||
+				FAILED(grown->Open(grownSink.put()))
+			)
+			{
+				return realization;
+			}
+			grownSink->SetFillMode(D2D1_FILL_MODE_WINDING);
+			lap();
+			if (
+				FAILED(outlines.group->Widen(2.f * pixel, round.get(), nullptr, tolerance, grownSink.get())) ||
+				FAILED(grownSink->Close())
+			)
+			{
+				return realization;
+			}
+			widenMs = lap();
+			if (FAILED(grown->CombineWithGeometry(outlines.group.get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, tolerance, edgeSink.get())))
+			{
+				return realization;
+			}
+			combineMs = lap();
+		}
+		else
+		{
+			// The part of the letters that the same letters, moved one pixel away from the light, leave uncovered.
+			const auto shift = D2D1::Matrix3x2F::Translation(step.x, step.y);
+			lap();
+			if (FAILED(outlines.group->CombineWithGeometry(outlines.group.get(), D2D1_COMBINE_MODE_EXCLUDE, &shift, tolerance, edgeSink.get())))
+			{
+				return realization;
+			}
+			combineMs = lap();
+		}
+		if (
+			FAILED(edgeSink->Close()) ||
+			FAILED(context1->CreateFilledGeometryRealization(edge.get(), tolerance, realization.put()))
+		)
+		{
+			return winrt::com_ptr<ID2D1GeometryRealization>{};
+		}
+		realizationMs = lap();
+		{
+			wchar_t nearest[400]{};
+			DescribeNearestTitleEdge(wanted, nearest, std::size(nearest));
+			UINT32 glyphs{};
+			for (const auto& run : wanted.runs)
+			{
+				glyphs += static_cast<UINT32>(run.indices.size());
+			}
+			const auto& m = wanted.transform;
+			wchar_t line[1024]{};
+			swprintf_s(
+				line,
+				L"[OpenGlass] title edge new: style %d, visual %p, %s, %zu runs, %u glyphs, em %.2f, at (%.3f, %.3f), transform [%.3f %.3f %.3f %.3f %.2f %.2f], dpi %.0f/%.0f, %zu hits since the last new | %s | outlines %.1f ms, widen %.1f ms, combine %.1f ms, realization %.1f ms\n",
+				style, static_cast<void*>(g_dwriteTextVisual), windowState.active ? L"active" : L"inactive",
+				wanted.runs.size(), glyphs, wanted.runs.front().emSize, at.x, at.y,
+				m._11, m._12, m._21, m._22, m._31, m._32, dpiX, dpiY, g_titleEdgeHits, nearest,
+				outlinesMs, widenMs, combineMs, realizationMs
+			);
+			OutputDebugStringW(line);
+			g_titleEdgeHits = 0;
+		}
+		wanted.realization = realization;
+		g_titleEdges.emplace_front(std::move(wanted));
+		if (g_titleEdges.size() > c_titleEdgeCount)
+		{
+			g_titleEdges.pop_back();
+		}
+		return realization;
+	};
+	// Never FillGeometry for these edges: GlassRenderer hooks it on every D2D context in this process and treats each
+	// call as glass, with whatever glass state an earlier draw left behind. A geometry realization takes another entry.
+	// The edge is drawn moved to the anchor it was made around.
+	const auto drawEdge = [&](int style, D2D1_POINT_2F at, bool white, int percent)
+	{
+		D2D1_POINT_2F anchor{};
+		const auto realization = titleEdge(at, style, anchor);
+		winrt::com_ptr<ID2D1DeviceContext1> context1{};
+		if (!realization || FAILED(This->QueryInterface(context1.put())))
+		{
+			return;
+		}
+		D2D1::Matrix3x2F transform{};
+		This->GetTransform(&transform);
+		This->SetTransform(D2D1::Matrix3x2F::Translation(anchor.x, anchor.y) * transform);
+		const float value = white ? 1.f : 0.f;
+		solidColorBrush->SetColor(D2D1::ColorF(value, value, value, drawnColor.a * static_cast<float>(percent) / 100.f));
+		context1->DrawGeometryRealization(realization.get(), solidColorBrush.get());
+		solidColorBrush->SetColor(drawnColor);
+		This->SetTransform(transform);
+	};
+	// Etched with rim, as on the File Explorer labels: a one pixel rim all around the letters, light around dark ink and
+	// a shadow around light ink.
+	const auto drawRim = [&](D2D1_POINT_2F at)
+	{
+		drawEdge(4, at, darkInk, Engraving::RingStrength(darkInk));
+	};
 	const auto drawTextStyle = [&](D2D1_POINT_2F at)
 	{
 		if (!textStyle || innerShadow)
@@ -748,7 +1106,21 @@ void CaptionTextHandler::MyID2D1DeviceContext_DrawTextLayout(
 			g_ID2D1DeviceContext_DrawTextLayout_Org(This, D2D1::Point2F(at.x + rows * step.x, at.y + rows * step.y), textLayout, solidColorBrush.get(), edgeOptions);
 			solidColorBrush->SetColor(drawnColor);
 		};
-		if (g_titleTextStyle >= 2)
+		if (g_titleTextStyle == 4)
+		{
+			// The rim goes lowest. Over it stays the one edge of the cut that differs from the rim, the shadow above
+			// dark ink or the light under light ink, as on the File Explorer labels.
+			drawRim(at);
+			if (darkInk)
+			{
+				edge(-1.f, false, Engraving::UpperStrength(true));
+			}
+			else
+			{
+				edge(1.f, true, Engraving::LowerStrength(false, windowState.light));
+			}
+		}
+		else if (g_titleTextStyle >= 2)
 		{
 			edge(-1.f, false, Engraving::UpperStrength(darkInk));
 			edge(1.f, true, Engraving::LowerStrength(darkInk, windowState.light));
@@ -766,58 +1138,7 @@ void CaptionTextHandler::MyID2D1DeviceContext_DrawTextLayout(
 		{
 			return;
 		}
-		winrt::com_ptr<ID2D1Factory> factory{};
-		This->GetFactory(factory.put());
-		if (!factory)
-		{
-			return;
-		}
-		TextOutlineCollector collector{ factory.get(), This, options };
-		if (FAILED(textLayout->Draw(nullptr, &collector, at.x, at.y)) || collector.runs.empty())
-		{
-			return;
-		}
-		std::vector<ID2D1Geometry*> runs{};
-		for (const auto& run : collector.runs)
-		{
-			runs.push_back(run.get());
-		}
-		winrt::com_ptr<ID2D1GeometryGroup> letters{};
-		winrt::com_ptr<ID2D1PathGeometry> wall{};
-		winrt::com_ptr<ID2D1GeometrySink> sink{};
-		if (
-			FAILED(factory->CreateGeometryGroup(D2D1_FILL_MODE_WINDING, runs.data(), static_cast<UINT32>(runs.size()), letters.put())) ||
-			FAILED(factory->CreatePathGeometry(wall.put())) ||
-			FAILED(wall->Open(sink.put()))
-		)
-		{
-			return;
-		}
-		D2D1_MATRIX_3X2_F transform{};
-		This->GetTransform(&transform);
-		const float tolerance = D2D1::ComputeFlatteningTolerance(transform, dpiX, dpiY);
-		const auto shift = D2D1::Matrix3x2F::Translation(step.x, step.y);
-		if (
-			FAILED(letters->CombineWithGeometry(letters.get(), D2D1_COMBINE_MODE_EXCLUDE, &shift, tolerance, sink.get())) ||
-			FAILED(sink->Close())
-		)
-		{
-			return;
-		}
-		// Never FillGeometry here: GlassRenderer hooks it on every D2D context in this process and treats each call as
-		// glass, with whatever glass state an earlier draw left behind. A geometry realization takes another entry.
-		winrt::com_ptr<ID2D1DeviceContext1> context1{};
-		winrt::com_ptr<ID2D1GeometryRealization> realization{};
-		if (
-			FAILED(This->QueryInterface(context1.put())) ||
-			FAILED(context1->CreateFilledGeometryRealization(wall.get(), tolerance, realization.put()))
-		)
-		{
-			return;
-		}
-		solidColorBrush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, drawnColor.a * static_cast<float>(Engraving::UpperStrength(false)) / 100.f));
-		context1->DrawGeometryRealization(realization.get(), solidColorBrush.get());
-		solidColorBrush->SetColor(drawnColor);
+		drawEdge(3, at, false, Engraving::UpperStrength(false));
 	};
 
 	// uDWM may draw the same layout again; only widen it the first time it turns bold.
@@ -1350,6 +1671,11 @@ void CaptionTextHandler::CalculateRealizedTextGlowParams(int textGlowMode)
 
 void CaptionTextHandler::DestroyDeviceResources()
 {
+	// The kept title edges belong to the device that goes away.
+	{
+		std::scoped_lock lock{ g_titleEdgeLock };
+		g_titleEdges.clear();
+	}
 	g_textGlowRT = nullptr;
 	g_textGlowD2DBitmap = nullptr;
 
@@ -1372,7 +1698,7 @@ void CaptionTextHandler::Update(GlassEngine::UpdateType type)
 	{
 		g_centerCaption = std::clamp(static_cast<int>(GlassEngine::GetDwordFromRegistry(L"CenterCaption", FALSE)), 0, 2);
 		g_boldCaption = GlassEngine::GetDwordFromRegistry(L"CaptionTextBold", 0) != 0;
-		g_titleTextStyle = std::clamp(static_cast<int>(GlassEngine::GetDwordFromRegistry(L"FluidGlassTitleTextStyle", 0)), 0, 3);
+		g_titleTextStyle = std::clamp(static_cast<int>(GlassEngine::GetDwordFromRegistry(L"FluidGlassTitleTextStyle", 0)), 0, 4);
 		// The GUI marks a colour the user picked with 0x01 in the top byte. 0 keeps the system colour.
 		const auto fluidGlassColor = [](PCWSTR name)
 		{

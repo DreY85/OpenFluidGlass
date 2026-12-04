@@ -12,6 +12,10 @@ constexpr wchar_t StartWakeName[] = L"Local\\FluidGlassStartMenuWake";	// set by
 constexpr wchar_t SearchWakeName[] = L"Local\\FluidGlassSearchWake";
 // pillhost's glass window. The TAPs clear the flyouts' acrylic only while it exists.
 constexpr wchar_t StartGlassClass[] = L"FluidGlassStartGlass";
+// The glass window's user data is 0 while the glass is not shown. While it shows, it holds the corner radius DWM gives
+// the glass, in DIPs times 100, plus 1. The TAPs round the flyout's own fill and outline to it, or the flyout's 8 px
+// corners showed past the glass. Not in the window's extra bytes: SearchHost runs in an app container, at low
+// integrity, and from there those read back as 0, while the user data reads fine.
 constexpr ULONGLONG StartListenLimit = 60000;	// how long the TAP waits, in ms, for the process's XAML to start listening
 
 struct StartShare

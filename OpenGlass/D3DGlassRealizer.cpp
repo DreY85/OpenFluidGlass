@@ -5,6 +5,9 @@
 #include "Shared.hpp"
 #include "DxgiPrivates.hpp"
 #include "BlurSettings.hpp"
+#include <array>
+#include <ShellScalingApi.h>
+#pragma comment(lib, "Shcore.lib")
 
 using namespace OpenGlass;
 
@@ -671,6 +674,15 @@ HRESULT CD3DGlassRealizer::Render(
 		cbPS.color.w = params.color.a;
 	}
 	const auto& fg = Shared::g_fluidGlass;
+	// The scale of the monitor this glass is drawn on, taken at the middle of the area being drawn now. The optics,
+	// the corner radius and the softness are logical pixels and follow it, so a 150% laptop panel and a 100% screen
+	// beside it both show the glass at the size the settings give.
+	const bool drawingArea = drawingWorldBounds.right > drawingWorldBounds.left && drawingWorldBounds.bottom > drawingWorldBounds.top;
+	const D2D1_RECT_F& scaleArea = drawingArea ? drawingWorldBounds : geometryBounds;
+	const float monitorScale = Shared::GetMonitorScale((scaleArea.left + scaleArea.right) * 0.5f, (scaleArea.top + scaleArea.bottom) * 0.5f);
+	// A tooltip or a small popup keeps plain glass (FluidGlassSettings::IsSmallGlass). The taskbar pill keeps its optics.
+	const bool optics = fg.enabled && (params.pill ||
+		!fg.IsSmallGlass(geometryBounds.right - geometryBounds.left, geometryBounds.bottom - geometryBounds.top, monitorScale));
 	const auto material = TaskbarGlass::Resolve(Shared::g_taskbarGlass, params.pill && fg.enabled, params.light,
 		{ fg.clarity, fg.softness, params.light ? -fg.readabilityLight : fg.readability, fg.shadowLift });
 	{
@@ -682,16 +694,16 @@ HRESULT CD3DGlassRealizer::Render(
 		// A window Windows draws with square corners (maximized, snapped) gets square glass.
 		// The settings are logical pixels. The shader takes the radius in physical ones.
 		const float cornerRadius = params.pill ? fg.pillRadius : params.square ? 0.f : fg.radius;
-		cbPS.fgTex = { 0.25f / static_cast<float>(quarterWidth), 1.f / static_cast<float>(backBufferDesc.Height), cornerRadius * fg.dpiScale, fg.enabled ? 1.f : 0.f };
+		cbPS.fgTex = { 0.25f / static_cast<float>(quarterWidth), 1.f / static_cast<float>(backBufferDesc.Height), cornerRadius * monitorScale, optics ? 1.f : 0.f };
 		cbPS.fgOptics = { fg.ior, fg.bezel, fg.thickness, fg.scale };
 		// Negative readability tells the shader the text is dark, so it lightens dark backdrops instead.
 		cbPS.fgLook = { fg.chroma, fg.saturation, material.readability, fg.gap };
 		cbPS.fgRim = { fg.rim, fg.shine, fg.lightDegrees * 3.14159265f / 180.f, static_cast<float>(fg.profile) };
 		cbPS.fgClearPane = params.explorerClearPane;
-		cbPS.fgLimit = { GetFluidGlassReach(), params.pill ? 1.f : 0.f, fg.enabled ? (params.light ? fg.grainLight : fg.grain) : 0.f, material.shadowLift ? 1.f : 0.f };
-		cbPS.fgFull = { 1.f / static_cast<float>(backBufferDesc.Width), 1.f / static_cast<float>(backBufferDesc.Height), fg.enabled ? material.clarity : 0.f, material.blur * fg.dpiScale };
+		cbPS.fgLimit = { GetFluidGlassReach(monitorScale), params.pill ? 1.f : 0.f, optics ? (params.light ? fg.grainLight : fg.grain) : 0.f, material.shadowLift ? 1.f : 0.f };
+		cbPS.fgFull = { 1.f / static_cast<float>(backBufferDesc.Width), 1.f / static_cast<float>(backBufferDesc.Height), optics ? material.clarity : 0.f, material.blur * monitorScale };
 		// Never 0: the shader divides by it.
-		cbPS.fgDpi = { std::max(fg.dpiScale, 1.f), Shared::g_realisticGlass ? 1.f : 0.f, 0.f, 0.f };
+		cbPS.fgDpi = { monitorScale, Shared::g_realisticGlass ? 1.f : 0.f, 0.f, 0.f };
 	}
 	if (memcmp(&m_cbPS, &cbPS, sizeof(cbPS)) != 0)
 	{
@@ -745,7 +757,7 @@ HRESULT CD3DGlassRealizer::Render(
 		params.explorerClearPane.w > params.explorerClearPane.y;
 	// The Bubbles profile draws its small lenses from this sharp copy, whatever the clarity.
 	const bool bubbles = fg.profile == 12;
-	const bool fluidGlassSharp = fg.enabled && (material.clarity > 0.f || hasClearPane || bubbles);
+	const bool fluidGlassSharp = optics && (material.clarity > 0.f || hasClearPane || bubbles);
 	if (!pass1InputSRV || fluidGlassSharp)
 	{
 		RETURN_IF_FAILED(
@@ -774,7 +786,7 @@ HRESULT CD3DGlassRealizer::Render(
 
 		if (fluidGlassSharp)
 		{
-			const float margin = std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f) + GetFluidGlassReach() + std::ceil(material.blur * fg.dpiScale) + 2.f;
+			const float margin = std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f) + GetFluidGlassReach() + std::ceil(material.blur * monitorScale) + 2.f;
 			D2D1_RECT_F copyBounds{
 				std::max(sampledBounds.left - margin, 0.f),
 				std::max(sampledBounds.top - margin, 0.f),
@@ -967,6 +979,12 @@ HRESULT CD3DGlassRealizer::Render(
 
 float CD3DGlassRealizer::GetFluidGlassReach()
 {
+	// DWM redraws one band for every monitor, so it takes the reach at the largest monitor scale.
+	return GetFluidGlassReach(Shared::GetLargestMonitorScale());
+}
+
+float CD3DGlassRealizer::GetFluidGlassReach(float scale)
+{
 	const auto& fg = Shared::g_fluidGlass;
 	if (!fg.enabled)
 	{
@@ -978,9 +996,13 @@ float CD3DGlassRealizer::GetFluidGlassReach()
 	// mirrors across its 78 px width. Cracked glass shows the backdrop up to 29 px off: a piece's own 8 px, a crack's
 	// bend and its fracture face. A fluted strip squeezes the backdrop from up to 58 px away and blurs it over a further
 	// 76 px across (LgFlutedBlur, the shader keeps the squeeze inside the rest). Ondulating moves it up to
-	// 25 px (23 px and 6% more for blue), Molten iridescent up to 30 px (24 px and 22% more for blue).
+	// 25 px (23 px and 6% more for blue), Molten iridescent up to 30 px (24 px and 22% more for blue). The Aurora glow
+	// reads the backdrop up to 80 px toward and away from the light. Lens and Cylinder magnify within the reach they get.
 	switch (fg.profile)
 	{
+	case 9:
+		reach = std::max(reach, 80.f);
+		break;
 	case 11:
 		reach += 40.f;
 		break;
@@ -1007,7 +1029,7 @@ float CD3DGlassRealizer::GetFluidGlassReach()
 		reach += 2.f;
 	}
 	// The shifts above are logical pixels. DWM redraws and the shader clamps in physical ones.
-	return std::ceil(reach * fg.dpiScale);
+	return std::ceil(reach * scale);
 }
 
 float CD3DGlassRealizer::GetBlurExpansion()
@@ -1024,8 +1046,104 @@ float CD3DGlassRealizer::GetBlurExpansion()
 		}
 		const auto& tray = Shared::g_taskbarGlass;
 		const float radius = tray.custom ? std::max(Shared::g_fluidGlass.softness, tray.blur100 / 100.f) : Shared::g_fluidGlass.softness;
-		return std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f) + GetFluidGlassReach() + std::ceil(radius * Shared::g_fluidGlass.dpiScale) + 2.f;
+		return std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f) + GetFluidGlassReach() + std::ceil(radius * Shared::GetLargestMonitorScale()) + 2.f;
 	}
 	// Keep the existing conservative capture margin; the pass-local DWM kernel radius is ceil(σ × 2.3).
 	return std::ceil(BlurSettings::Direct3DStandardDeviation * 2.3f + 0.5f);
+}
+
+namespace
+{
+	// The scale of each monitor as RefreshMonitorScales last read it. Drawing only reads this copy.
+	struct MonitorScale
+	{
+		RECT rect;
+		float scale;
+	};
+	SRWLOCK g_monitorLock = SRWLOCK_INIT;
+	std::array<MonitorScale, 16> g_monitorScales{};
+	size_t g_monitorCount{};
+	float g_largestMonitorScale{};
+	ULONGLONG g_monitorsRead{};
+	constexpr ULONGLONG c_monitorRefreshMs{ 2000 };
+
+	BOOL CALLBACK AddMonitorScale(HMONITOR monitor, HDC, LPRECT, LPARAM data)
+	{
+		auto& list = *reinterpret_cast<std::vector<MonitorScale>*>(data);
+		MONITORINFO info{ sizeof(info) };
+		UINT dpiX{}, dpiY{};
+		if (GetMonitorInfoW(monitor, &info) && SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)))
+		{
+			// Anything that cannot be a Windows scale (100% to 500%) is left out, as for the system scale.
+			const float scale = static_cast<float>(dpiX) / 96.f;
+			if (scale >= 1.f && scale <= 5.f)
+			{
+				list.push_back({ info.rcMonitor, scale });
+			}
+		}
+		return TRUE;
+	}
+}
+
+void OpenGlass::Shared::RefreshMonitorScales(bool force)
+{
+	const ULONGLONG now = GetTickCount64();
+	if (!force)
+	{
+		AcquireSRWLockShared(&g_monitorLock);
+		const bool fresh = g_monitorsRead != 0 && now - g_monitorsRead < c_monitorRefreshMs;
+		ReleaseSRWLockShared(&g_monitorLock);
+		if (fresh)
+		{
+			return;
+		}
+	}
+	// DWM declares only system DPI awareness. Per monitor awareness on this thread, for these calls only, gives each
+	// monitor its own scale and its rectangle in physical pixels, the space the glass is drawn in.
+	std::vector<MonitorScale> list{};
+	const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+	EnumDisplayMonitors(nullptr, nullptr, AddMonitorScale, reinterpret_cast<LPARAM>(&list));
+	if (previous)
+	{
+		SetThreadDpiAwarenessContext(previous);
+	}
+
+	AcquireSRWLockExclusive(&g_monitorLock);
+	g_monitorCount = std::min(list.size(), g_monitorScales.size());
+	float largest = 0.f;
+	for (size_t i = 0; i < g_monitorCount; ++i)
+	{
+		g_monitorScales[i] = list[i];
+		largest = std::max(largest, list[i].scale);
+	}
+	g_largestMonitorScale = largest;
+	g_monitorsRead = now ? now : 1;
+	ReleaseSRWLockExclusive(&g_monitorLock);
+}
+
+float OpenGlass::Shared::GetMonitorScale(float x, float y)
+{
+	float scale = 0.f;
+	AcquireSRWLockShared(&g_monitorLock);
+	for (size_t i = 0; i < g_monitorCount; ++i)
+	{
+		const RECT& r = g_monitorScales[i].rect;
+		if (x >= static_cast<float>(r.left) && x < static_cast<float>(r.right) && y >= static_cast<float>(r.top) && y < static_cast<float>(r.bottom))
+		{
+			scale = g_monitorScales[i].scale;
+			break;
+		}
+	}
+	ReleaseSRWLockShared(&g_monitorLock);
+	// A point outside every monitor, or monitors not read yet, keep the system scale, as before.
+	return scale > 0.f ? scale : std::max(g_fluidGlass.dpiScale, 1.f);
+}
+
+float OpenGlass::Shared::GetLargestMonitorScale()
+{
+	AcquireSRWLockShared(&g_monitorLock);
+	const float largest = g_largestMonitorScale;
+	ReleaseSRWLockShared(&g_monitorLock);
+	// The system scale counts too, so the band is never narrower than it was.
+	return std::max({ largest, g_fluidGlass.dpiScale, 1.f });
 }

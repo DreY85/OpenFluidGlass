@@ -431,10 +431,14 @@ namespace
 				m_glassChecked = now;
 				const HWND glass = FindWindowW(StartGlassClass, nullptr);
 				// The host keeps the glass out and cloaks it while unneeded, so it says in the window's user data
-				// whether the glass shows.
-				m_glassVisible = glass && GetWindowLongPtrW(glass, GWLP_USERDATA) != 0;
+				// whether the glass shows, and its corner radius. The radius is kept while the glass rests.
+				const LONG_PTR data = glass ? GetWindowLongPtrW(glass, GWLP_USERDATA) : 0;
+				m_glassVisible = data != 0;
 				if (m_glassVisible) m_glassSeen = true;
+				if (data) m_radius = data;
+				else if (!glass) m_radius = 0;
 				Restyle(glass && m_glassSeen);
+				RoundCorners();
 			}
 			RECT menu{};
 			try
@@ -480,6 +484,7 @@ namespace
 				return;
 			}
 			m_movedAt = now;
+			const bool resized = menu.right - menu.left != m_last.right - m_last.left || menu.bottom - menu.top != m_last.bottom - m_last.top;
 			m_last = menu;
 			m_lastUnparked = unparked;
 			InterlockedIncrement(&m_share->sequence);
@@ -488,7 +493,178 @@ namespace
 			m_share->unparked = unparked;
 			InterlockedIncrement(&m_share->sequence);
 			if (m_moved) SetEvent(m_moved);
+			// After the outline went out, so the glass never waits for this.
+			if (resized) RoundCorners();
 		}
+
+		// The glass under the flyout takes the Corner radius setting, while the flyout's own fill and outline keep Windows'
+		// 8 px, which showed past the glass in its corners. So under our glass every part that sits in a corner of the
+		// outline is rounded there like the glass, less how far in it sits, and gets its own corners back without it.
+		// Only corners Windows rounds are touched, and only parts within CornerSlack DIPs of a corner of the outline.
+		static constexpr double CornerSlack = 2.5;
+
+		static double Corner(const wux::CornerRadius& corners, int at)
+		{
+			return at == 0 ? corners.TopLeft : at == 1 ? corners.TopRight : at == 2 ? corners.BottomRight : corners.BottomLeft;
+		}
+
+		static void SetCorner(wux::CornerRadius& corners, int at, double value)
+		{
+			(at == 0 ? corners.TopLeft : at == 1 ? corners.TopRight : at == 2 ? corners.BottomRight : corners.BottomLeft) = value;
+		}
+
+		static std::optional<wux::CornerRadius> CornersOf(const wux::DependencyObject& node)
+		{
+			namespace controls = wux::Controls;
+			if (const auto border = node.try_as<controls::Border>()) return border.CornerRadius();
+			if (const auto grid = node.try_as<controls::Grid>()) return grid.CornerRadius();
+			if (const auto stack = node.try_as<controls::StackPanel>()) return stack.CornerRadius();
+			if (const auto relative = node.try_as<controls::RelativePanel>()) return relative.CornerRadius();
+			if (const auto presenter = node.try_as<controls::ContentPresenter>()) return presenter.CornerRadius();
+			if (const auto control = node.try_as<controls::Control>()) return control.CornerRadius();
+			return std::nullopt;
+		}
+
+		static void SetCorners(const wux::DependencyObject& node, const wux::CornerRadius& corners)
+		{
+			namespace controls = wux::Controls;
+			if (const auto border = node.try_as<controls::Border>()) border.CornerRadius(corners);
+			else if (const auto grid = node.try_as<controls::Grid>()) grid.CornerRadius(corners);
+			else if (const auto stack = node.try_as<controls::StackPanel>()) stack.CornerRadius(corners);
+			else if (const auto relative = node.try_as<controls::RelativePanel>()) relative.CornerRadius(corners);
+			else if (const auto presenter = node.try_as<controls::ContentPresenter>()) presenter.CornerRadius(corners);
+			else if (const auto control = node.try_as<controls::Control>()) control.CornerRadius(corners);
+		}
+
+		// Which corners of the outline the element sits in, and how far in it sits at each (TopLeft, TopRight,
+		// BottomRight, BottomLeft, as in CornerRadius). A bit per corner.
+		int CornersTouched(const wux::FrameworkElement& element, double width, double height, double inset[4]) const
+		{
+			const double ew = element.ActualWidth(), eh = element.ActualHeight();
+			if (!(ew > 0 && eh > 0)) return 0;
+			const auto box = element.TransformToVisual(m_outline).TransformBounds({ 0, 0, static_cast<float>(ew), static_cast<float>(eh) });
+			const double left = box.X, top = box.Y, right = width - (box.X + box.Width), bottom = height - (box.Y + box.Height);
+			const double apart[4] = { (std::max)(std::abs(left), std::abs(top)), (std::max)(std::abs(right), std::abs(top)),
+				(std::max)(std::abs(right), std::abs(bottom)), (std::max)(std::abs(left), std::abs(bottom)) };
+			int touched = 0;
+			for (int at = 0; at < 4; ++at)
+			{
+				inset[at] = apart[at];
+				if (apart[at] <= CornerSlack) touched |= 1 << at;
+			}
+			return touched;
+		}
+
+		void RoundCorners()
+		{
+			if (!m_glass || m_radius <= 0 || !m_outline)
+			{
+				RestoreCorners();
+				return;
+			}
+			try
+			{
+				const double width = m_outline.ActualWidth(), height = m_outline.ActualHeight();
+				if (!(width > 0 && height > 0)) return;
+				const double radius = (m_radius - 1) / 100.0;
+				// Parents with the outline's own box may draw part of it too, so the search starts at the highest of them.
+				wux::FrameworkElement top = m_outline;
+				for (int up = 0; up < 4; ++up)
+				{
+					const auto parent = wux::Media::VisualTreeHelper::GetParent(top).try_as<wux::FrameworkElement>();
+					double inset[4];
+					if (!parent || CornersTouched(parent, width, height, inset) != 0xF) break;
+					top = parent;
+				}
+				int changed = 0;
+				Visit(top, width, height, radius, 0, changed);
+				if (changed && radius != m_radiusLogged)
+				{
+					m_radiusLogged = radius;
+					Log(L"corners rounded to " + std::to_wstring(radius) + L" DIPs, " + std::to_wstring(changed) + L" parts");
+				}
+				else if (!changed && m_rounded.empty() && !m_noneLogged)
+				{
+					m_noneLogged = true;
+					Log(L"no corners to round under the outline, " + std::to_wstring(width) + L" x " + std::to_wstring(height) + L" DIPs");
+				}
+			}
+			catch (...) {}
+			// Search adds its parts again at each opening, so the ones that went away are let go now and then.
+			if (m_rounded.size() > 64)
+			{
+				for (auto it = m_rounded.begin(); it != m_rounded.end();) it = it->second.element.get() ? std::next(it) : m_rounded.erase(it);
+			}
+		}
+
+		// Down the tree only through parts that sit in a corner of the outline: nothing below the others reaches one.
+		void Visit(const wux::FrameworkElement& element, double width, double height, double radius, int depth, int& changed)
+		{
+			if (element.Visibility() != wux::Visibility::Visible) return;
+			double inset[4];
+			int touched = 0;
+			try { touched = CornersTouched(element, width, height, inset); }
+			catch (...) { return; }
+			if (!touched) return;
+			if (const auto current = CornersOf(element))
+			{
+				auto known = m_rounded.find(winrt::get_abi(element));
+				if (known == m_rounded.end() || known->second.element.get() != element)
+				{
+					known = m_rounded.insert_or_assign(winrt::get_abi(element), Rounded{ winrt::make_weak(element.as<wux::DependencyObject>()), *current }).first;
+				}
+				wux::CornerRadius wanted = known->second.original;
+				for (int at = 0; at < 4; ++at)
+				{
+					if ((touched & (1 << at)) && Corner(wanted, at) > 0) SetCorner(wanted, at, (std::max)(radius - inset[at], 0.0));
+				}
+				bool differs = false;
+				for (int at = 0; at < 4; ++at) differs |= std::abs(Corner(wanted, at) - Corner(*current, at)) > 0.01;
+				if (differs)
+				{
+					try
+					{
+						SetCorners(element, wanted);
+						++changed;
+#ifdef FLUIDGLASS_LOGS
+						// Search's page sets these corners from some of its visual states too, which may outrank ours.
+						const auto after = CornersOf(element);
+						bool held = false;
+						for (int at = 0; at < 4; ++at) held |= after && std::abs(Corner(*after, at) - Corner(wanted, at)) > 0.01;
+						const std::wstring name(element.Name());
+						if (held && m_held.insert(name).second) Log(L"corners of '" + name + L"' stay at " + std::to_wstring(Corner(*after, 0)) + L", something outranks ours");
+#endif
+					}
+					catch (...) {}
+				}
+			}
+			if (depth >= 16) return;
+			const int children = wux::Media::VisualTreeHelper::GetChildrenCount(element);
+			for (int index = 0; index < children; ++index)
+			{
+				if (const auto child = wux::Media::VisualTreeHelper::GetChild(element, index).try_as<wux::FrameworkElement>())
+					Visit(child, width, height, radius, depth + 1, changed);
+			}
+		}
+
+		void RestoreCorners()
+		{
+			if (m_rounded.empty()) return;
+			for (const auto& [address, item] : m_rounded)
+			{
+				try { if (const auto element = item.element.get()) SetCorners(element, item.original); }
+				catch (...) {}
+			}
+			m_rounded.clear();
+			m_radiusLogged = -1;
+			Log(L"corners back to the flyout's own");
+		}
+
+		struct Rounded
+		{
+			winrt::weak_ref<wux::DependencyObject> element;
+			wux::CornerRadius original{};
+		};
 
 		std::atomic<ULONG> m_refs{ 1 };
 		IUnknown* m_site{};
@@ -500,6 +676,7 @@ namespace
 		std::map<void*, winrt::weak_ref<wux::Controls::Border>> m_watched;
 #ifdef FLUIDGLASS_LOGS
 		std::set<std::wstring> m_types;
+		std::set<std::wstring> m_held;	// parts whose rounding something else outranks, logged once
 #endif
 		bool m_glass{};
 		ULONGLONG m_glassChecked{};
@@ -516,6 +693,10 @@ namespace
 		const wchar_t* m_wokeBy{};
 		bool m_parked{};	// Start's menu has been below the screen once
 		bool m_lastUnparked{};
+		LONG_PTR m_radius{};	// the glass corner radius, as pillhost last gave it in the glass window's user data
+		std::map<void*, Rounded> m_rounded;	// the parts rounded like the glass, with their own corners
+		double m_radiusLogged{ -1 };
+		bool m_noneLogged{};
 	};
 
 	class Factory : public IClassFactory

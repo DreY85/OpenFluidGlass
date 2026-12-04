@@ -136,8 +136,7 @@ namespace OpenGlass
 			return text;
 		}
 
-		// Apple publishes no numbers for Fluid Glass. These are estimates from how its two variants look:
-		// Clear is nearly unblurred with a bright rim, Regular is frosted with richer color.
+		// Two starting points. Clear is nearly unblurred with a bright rim, Regular is frosted with richer color.
 		struct FluidGlassPreset
 		{
 			PCWSTR label;
@@ -147,7 +146,7 @@ namespace OpenGlass
 		const FluidGlassPreset c_fluidGlassPresets[]
 		{
 			{
-				L"Apple Clear", L"Almost no blur, strong bending at the edge, bright rim.",
+				L"Fluid Clear", L"Almost no blur, strong bending at the edge, bright rim.",
 				{
 					{ L"FluidGlassBezel", 30.f }, { L"FluidGlassThickness", 40.f }, { L"FluidGlassSoftness", 0.5f },
 					{ L"FluidGlassClarity", 1.f }, { L"FluidGlassChroma", 0.02f }, { L"FluidGlassSaturation", 1.2f },
@@ -155,7 +154,7 @@ namespace OpenGlass
 				}
 			},
 			{
-				L"Apple Regular", L"Frosted glass with richer color, softer bending.",
+				L"Fluid Regular", L"Frosted glass with richer color, softer bending.",
 				{
 					{ L"FluidGlassThickness", 30.f }, { L"FluidGlassSoftness", 4.f }, { L"FluidGlassClarity", 0.55f },
 					{ L"FluidGlassChroma", 0.01f }, { L"FluidGlassSaturation", 1.8f }, { L"FluidGlassReadability", 0.6f },
@@ -277,16 +276,16 @@ namespace OpenGlass
 			// What every shape does, one line each, on an info icon just left of the list.
 			auto* shapesInfo = new wxStaticBitmap(panel, wxID_ANY, wxArtProvider::GetBitmapBundle(wxART_INFORMATION, wxART_MESSAGE_BOX, wxSize(16, 16)));
 			shapesInfo->SetToolTip(
-				L"Squircle: Apple-like, bends only close to the edge, steep at the outline.\n"
+				L"Squircle: bends only close to the edge, steep at the outline.\n"
 				L"Circle: an even curve across the whole bezel.\n"
 				L"Lip: rises at the edge, then dips into a hollow.\n"
 				L"Bevel: straight slopes from every edge to the middle. A narrower bezel or thicker glass makes them steeper.\n"
-				L"Lens: a convex curve across the whole glass. Needs a glass thickness of about 100 px.\n"
+				L"Lens: a magnifier. The middle shows the backdrop 2 times larger, less on large windows, and the edge keeps the Squircle bezel.\n"
 				L"Reeded: vertical ribs 24 px wide, each showing a narrow, squeezed strip of the backdrop.\n"
 				L"Concave: thin in the middle, shows the backdrop smaller. Needs about 100 px of thickness.\n"
-				L"Cylinder: a glass rod along the long side, curved only across the short side.\n"
+				L"Cylinder: a glass rod along the long side. It magnifies the backdrop 1.7 times across the short side, and the edge keeps the Squircle bezel.\n"
 				L"Fresnel: a lens cut into rings 40 px wide. Each ring is a small lens too, with a thin dark step and a lit line.\n"
-				L"Prism: an even tilt toward the light angle. With dispersion, edges behind it split into a rainbow.\n"
+				L"Aurora: bright parts of the backdrop glow into a spectrum along the light angle, like the northern lights, red away from the light, violet toward it.\n"
 				L"Waves: soft round ripples 64 px apart, spreading from the middle.\n"
 				L"Frosted: fine etched glass. Only the colours behind it come through, with small sparkles toward the light.\n"
 				L"Bubbles: air bubbles at three depths, blurred at the back, larger with soft shadows at the front.\n"
@@ -296,10 +295,12 @@ namespace OpenGlass
 				L"Fluted: narrow strips 21 px wide, each squeezing the backdrop, lit on one side and shaded toward the other, with the backdrop blurred like a rough face.\n"
 				L"Ondulating: horizontal ribs 28 px tall that wave up and down. Each magnifies the backdrop, moves it sideways and smears it, so edges behind break into steps.\n"
 				L"Molten iridescent: melted swells that bend the backdrop up to 24 px, a rainbow film like oil or soap, and glints from a light fixed to the screen.\n"
-				L"From Reeded on, the shapes keep the Squircle edge and add their pattern over the whole glass.\n"
-				L"Lens, Concave, Cylinder and Fresnel keep the same slope on windows taller than 600 px.\n"
+				L"Starfield: stars at three depths behind the glass and the Milky Way across the screen, over dark backdrops. Dragging a window slides the depths over each other.\n"
+				L"Winter: snow lying on the top edge, glittering snow drifted into the bottom corners with three ice crystals, and snowflakes at three depths that slide over each other as a window moves.\n"
+				L"Lens, Cylinder and the shapes from Reeded on keep the Squircle edge and add their effect over the whole glass.\n"
+				L"Concave and Fresnel keep the same slope on windows taller than 600 px.\n"
 				L"All sizes are pixels at 100% display scale. They grow with the Windows scale of the main display.");
-			// Twenty-two lines take longer to read than the 5 seconds a tooltip normally stays.
+			// Twenty-four lines take longer to read than the 5 seconds a tooltip normally stays.
 			shapesInfo->Bind(wxEVT_ENTER_WINDOW, [](wxMouseEvent& event)
 			{
 				wxToolTip::SetAutoPop(30000);
@@ -312,25 +313,27 @@ namespace OpenGlass
 			});
 			row->Add(shapesInfo, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 5);
 			wxArrayString profiles;
-			profiles.Add(L"Squircle (Apple-like, steep at the edge)");
-			profiles.Add(L"Circle (even curve)");
-			profiles.Add(L"Lip (raised, then hollow)");
-			profiles.Add(L"Bevel (straight slopes up to the middle)");
-			profiles.Add(L"Lens (curves across the whole glass)");
-			profiles.Add(L"Reeded (vertical ribs over the glass)");
-			profiles.Add(L"Concave (thin in the middle, shrinks the backdrop)");
-			profiles.Add(L"Cylinder (a glass rod along the long side)");
-			profiles.Add(L"Fresnel (a lens folded into rings)");
-			profiles.Add(L"Prism (even tilt, rainbow edges)");
-			profiles.Add(L"Waves (soft ripples from the middle)");
-			profiles.Add(L"Frosted (fine etched glass, colour only)");
-			profiles.Add(L"Bubbles (air bubbles at three depths)");
+			profiles.Add(L"Squircle");
+			profiles.Add(L"Circle");
+			profiles.Add(L"Lip");
+			profiles.Add(L"Bevel");
+			profiles.Add(L"Lens");
+			profiles.Add(L"Reeded");
+			profiles.Add(L"Concave");
+			profiles.Add(L"Cylinder");
+			profiles.Add(L"Fresnel");
+			profiles.Add(L"Aurora");
+			profiles.Add(L"Waves");
+			profiles.Add(L"Frosted");
+			profiles.Add(L"Bubbles");
 			profiles.Add(L"Kaleidoscope (small mirrored rosettes)");
 			profiles.Add(L"Kaleidoscope, large, 12 slices");
-			profiles.Add(L"Cracked glass (a web of cracks with depth)");
-			profiles.Add(L"Fluted (narrow strips, light and shadow)");
-			profiles.Add(L"Ondulating (waving ribs, the backdrop in steps)");
-			profiles.Add(L"Molten iridescent (melted swells, rainbow film)");
+			profiles.Add(L"Cracked glass");
+			profiles.Add(L"Fluted");
+			profiles.Add(L"Ondulating");
+			profiles.Add(L"Molten iridescent");
+			profiles.Add(L"Starfield");
+			profiles.Add(L"Winter");
 			profile = new wxChoice(panel, wxID_ANY, wxDefaultPosition, wxDefaultSize, profiles);
 			profile->SetToolTip(L"Point at the i on the left for what every shape does.");
 			row->Add(profile, 1, wxALIGN_CENTER_VERTICAL);
@@ -354,7 +357,7 @@ namespace OpenGlass
 			generalGroup->Add(row, 0, wxEXPAND | wxALL, 4);
 
 			auto* presetNote = new wxStaticText(panel, wxID_ANY,
-				L"Apple publishes no values, so these are estimates to start from. Fine-tune them with the sliders below.");
+				L"Two starting points. Fine-tune them with the sliders below.");
 			presetNote->SetForegroundColour(wxSystemSettings::GetColour(wxSYS_COLOUR_GRAYTEXT));
 			presetNote->Wrap(FromDIP(560));
 			generalGroup->Add(presetNote, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
@@ -578,10 +581,12 @@ namespace OpenGlass
 			titleStyle->Append(L"Standard");
 			titleStyle->Append(L"Engraved");
 			titleStyle->Append(L"Etched");
+			titleStyle->Append(L"Etched with rim");
 			titleStyle->Append(L"Directional incision");
 			titleStyle->SetName(L"Title bar text style");
 			titleStyle->SetToolTip(L"The style of the window titles that Windows draws for other apps, such as Notepad, Registry Editor or "
-				L"Control Panel. Engraved adds a single edge. Etched adds a fine upper shadow and a lower reflection. Directional incision follows the glass light angle. Apps that draw their "
+				L"Control Panel. Engraved adds a single edge. Etched adds a fine upper shadow and a lower reflection. Etched with rim also sets a one pixel rim all around the letters, "
+				L"a shadow around light text and a light edge around dark text. Directional incision follows the glass light angle. Apps that draw their "
 				L"own title bar keep their own text.");
 			titleRow->Add(titleStyle, 0, wxALIGN_CENTER_VERTICAL);
 			colorGroup->Add(titleRow, 0, wxALL, 4);
@@ -589,7 +594,9 @@ namespace OpenGlass
 		}
 		auto loadColors = [colorRows, syncPalettes, titleStyle]()
 		{
-			titleStyle->SetSelection(static_cast<int>(std::min(ReadFluidGlassDword(L"FluidGlassTitleTextStyle", 0), 3ul)));
+			// The list shows Etched with rim, stored as 4, before Directional incision, stored as 3, next to Etched.
+			const DWORD style = std::min(ReadFluidGlassDword(L"FluidGlassTitleTextStyle", 0), 4ul);
+			titleStyle->SetSelection(static_cast<int>(style == 3 ? 4 : style == 4 ? 3 : style));
 			for (const auto& row : *colorRows)
 			{
 				const DWORD value = ReadFluidGlassDword(row.name, 0);
@@ -625,7 +632,8 @@ namespace OpenGlass
 		});
 		titleStyle->Bind(wxEVT_CHOICE, [this, titleStyle](wxCommandEvent&)
 		{
-			WriteFluidGlassDword(L"FluidGlassTitleTextStyle", static_cast<DWORD>(titleStyle->GetSelection()));
+			const int selection = titleStyle->GetSelection();
+			WriteFluidGlassDword(L"FluidGlassTitleTextStyle", static_cast<DWORD>(selection == 3 ? 4 : selection == 4 ? 3 : selection));
 			NotifyFluidGlassTitles();
 			SetStatusText(wxString(L"Title bar text style: ") + titleStyle->GetStringSelection());
 		});
@@ -695,7 +703,7 @@ namespace OpenGlass
 			const DWORD style = ReadFluidGlassDword(L"FluidGlassEngravedText", 0);
 			engrave->SetSelection(style == 2 || style == 3 ? static_cast<int>(style) : style != 0 ? 1 : 0);
 			showTextEffects(engrave->GetSelection() == 0);
-			profile->SetSelection(static_cast<int>(std::min(ReadFluidGlassDword(L"FluidGlassProfile", 0), 18ul)));
+			profile->SetSelection(static_cast<int>(std::min(ReadFluidGlassDword(L"FluidGlassProfile", 0), 20ul)));
 			realistic->SetValue(ReadFluidGlassDword(L"FluidGlassRealistic", 1) != 0);
 		};
 		load();
@@ -890,7 +898,7 @@ namespace OpenGlass
 			{
 				WriteFluidGlassDword(row.parameter->name, read(row.parameter->name, EncodeFluidGlassValue(*row.parameter, row.parameter->defaultValue)));
 			}
-			WriteFluidGlassDword(L"FluidGlassProfile", std::min(read(L"FluidGlassProfile", 0), 18ul));
+			WriteFluidGlassDword(L"FluidGlassProfile", std::min(read(L"FluidGlassProfile", 0), 20ul));
 			const DWORD style = read(L"FluidGlassEngravedText", MAXDWORD);
 			if (style <= 3) WriteFluidGlassDword(L"FluidGlassEngravedText", style);
 			NotifyFluidGlassChange();
@@ -929,7 +937,7 @@ namespace OpenGlass
 			static constexpr PCWSTR profiles[]{ L"squircle", L"circle", L"lip", L"bevel", L"lens", L"reeded",
 				L"concave", L"cylinder", L"fresnel", L"prism", L"waves", L"frosted", L"bubbles", L"kaleidoscope",
 				L"kaleidoscope-large-12", L"cracked-glass", L"fluted", L"ondulating",
-				L"molten-iridescent" };
+				L"molten-iridescent", L"starfield", L"winter" };
 			text << L"-Profile " << profiles[std::clamp(profile->GetSelection(), 0, static_cast<int>(std::size(profiles)) - 1)];
 			if (wxTheClipboard->Open())
 			{

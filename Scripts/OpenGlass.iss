@@ -269,7 +269,7 @@ Filename: "{app}\taskbar\pillhost.exe"; Description: "{cm:StartTaskbar}"; Flags:
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchOpenGlassGUI}"; Flags: postinstall nowait runasoriginaluser; Check: not WizardSilent
 
 [UninstallRun]
-Filename: "{sys}\sc.exe"; Parameters: "stop OpenGlassHost"; Flags: runhidden waituntilterminated; RunOnceId: "StopService"
+Filename: "{sys}\net.exe"; Parameters: "stop OpenGlassHost"; Flags: runhidden waituntilterminated; RunOnceId: "StopService"
 Filename: "{sys}\taskkill.exe"; Parameters: "/IM ""{#MyAppExeName}"" /F"; Flags: runhidden; RunOnceId: "KillGUI"
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\taskbar\Register-TaskbarTask.ps1"" -Remove"; StatusMsg: "{cm:RemovingTaskbar}"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveTaskbarTask"
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\Register-UpdateTask.ps1"" -Remove"; StatusMsg: "{cm:RemovingUpdateCheck}"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveUpdateTask"
@@ -426,10 +426,26 @@ begin
 end;
 
 // Before the service starts in [Run], so OpenGlass reads the settings under their new names.
+// Stops the glass service and waits until it has stopped, before setup replaces its files. net stop waits for the
+// service, sc stop does not. A service still running when [Run] calls sc delete stays marked for deletion, and the
+// sc create after it fails.
+procedure StopHostService;
+var
+  ResultCode: Integer;
+begin
+  if Exec(ExpandConstant('{sys}\net.exe'), 'stop OpenGlassHost', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log(Format('net stop OpenGlassHost returned %d', [ResultCode]));
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
+  begin
+    StopHostService;
+    // Installing again tries the glass again. If DWM still crashes twice right after it loads, the guard turns it off.
+    RegDeleteKeyIncludingSubkeys(HKLM64, 'SOFTWARE\OpenGlass\CrashGuard');
     MigrateLegacySettings;
+  end;
 end;
 
 type
@@ -871,6 +887,12 @@ begin
   begin
     // Not always in the uninstall log: the GUI can turn ExplorerBlurMica on after an install that left it off.
     RegDeleteKeyIncludingSubkeys(HKLM64, 'SOFTWARE\Classes\Drive\shellex\FolderExtensions\{887D3A6A-502E-4AF5-9CE6-D515E12AFE89}');
+    // The crash guard's count and the per-user copies of the taskbar modules are not settings, so they always go.
+    // A module Explorer still holds cannot be deleted and stays behind.
+    RegDeleteKeyIncludingSubkeys(HKLM64, 'SOFTWARE\OpenGlass\CrashGuard');
+    if not DelTree(ExpandConstant('{localappdata}\OpenGlass\tap'), True, True, True) then
+      Log('Taskbar module copies not fully removed: ' + ExpandConstant('{localappdata}\OpenGlass\tap'));
+    RemoveDir(ExpandConstant('{localappdata}\OpenGlass'));
     if DeleteCurrentAndMachineConfigOnUninstall then
       DeleteConfig;
 

@@ -300,7 +300,6 @@ HRESULT GlassFrameHandler::MyCTopLevelWindow_UpdateNCAreaBackground(uDWM::CTopLe
 		GlassKernel::AlphaChannelReinterpreter marker{ active, maximized };
 		marker.SetIsLight(GlassKernel::IsLightWindow(This->GetData()));
 		marker.SetIsSquare(GlassKernel::HasSquareCorners(This));
-		GlassEffectBrush::LogCorners(This, 1, marker.GetIsSquare());
 		marker.SetIsClear(marker.GetIsLight() && GlassKernel::IsClearLightWindow(This->GetData()));
 		if (marker.GetIsLight() || Shared::g_explorerGlint) marker.SetPaneSlot(GlassKernel::ExplorerPaneSlot(This->GetData()));
 		color.a = marker.ToFloat();
@@ -424,7 +423,6 @@ HRESULT GlassFrameHandler::MyCTopLevelWindow_UpdateClientBlur(uDWM::CTopLevelWin
 		GlassKernel::AlphaChannelReinterpreter marker{ active, maximized };
 		marker.SetIsLight(GlassKernel::IsLightWindow(This->GetData()));
 		marker.SetIsSquare(GlassKernel::HasSquareCorners(This));
-		GlassEffectBrush::LogCorners(This, 2, marker.GetIsSquare());
 		marker.SetIsClear(marker.GetIsLight() && GlassKernel::IsClearLightWindow(This->GetData()));
 		if (marker.GetIsLight() || Shared::g_explorerGlint) marker.SetPaneSlot(GlassKernel::ExplorerPaneSlot(This->GetData()));
 		color.a = marker.ToFloat();
@@ -465,7 +463,6 @@ HRESULT GlassFrameHandler::MyCTopLevelWindow_ValidateVisual(uDWM::CTopLevelWindo
 	if (Shared::g_fluidGlass.enabled)
 	{
 		const bool square = GlassKernel::HasSquareCorners(This);
-		GlassEffectBrush::LogCorners(This, 0, square);
 		if (GlassEffectBrush::SquareChanged(This, square))
 		{
 			// update nc background

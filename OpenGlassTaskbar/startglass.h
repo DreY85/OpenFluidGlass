@@ -359,6 +359,26 @@ namespace StartGlass
 		return CallNextHookEx(g_glassHook, code, wParam, lParam);
 	}
 
+	// The corner radius DWM gives the glass, for the glass window's user data (startshare.h). Windows rounds it by 8 DIPs, and with Fluid Glass
+	// on OpenGlass makes that the Corner radius setting, read where OpenGlass and its settings app keep it
+	// (DwmSettings::g_keyPath, not Software\OpenGlass): the user's value, else the machine's.
+	LONG_PTR GlassCornerRadius()
+	{
+		const auto read = [](PCWSTR name, DWORD fallback)
+		{
+			for (const HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE })
+			{
+				DWORD value{}, size = sizeof(value);
+				if (RegGetValueW(root, L"SOFTWARE\\Microsoft\\Windows\\DWM", name, RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) return value;
+			}
+			return fallback;
+		};
+		DWORD radius = 800;
+		if (read(L"FluidGlass", 0)) radius = read(L"FluidGlassRadius", 800);
+		if (radius > 20000) radius = 20000;
+		return static_cast<LONG_PTR>(radius) + 1;
+	}
+
 	HWND MakeGlass(HINSTANCE instance)
 	{
 		const HWND glass = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, StartGlassClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
@@ -408,6 +428,7 @@ namespace StartGlass
 		double seenAt{}, gap{}, gapBefore{}, slideAt{}, anchorAt{}, openAt{};
 		double frame = 1000.0 / 60;	// ms between two frames of the display
 		ULONGLONG settingRead{}, wokeAt{};
+		LONG_PTR radius = GlassCornerRadius();	// what the glass window's user data holds while the glass shows
 		bool out{};	// uncloaked, on screen or parked below it
 		int lastStirring{};
 		const ULONGLONG began = GetTickCount64();
@@ -436,6 +457,8 @@ namespace StartGlass
 					Log(L"start glass: on");
 				}
 				else if (!enabled && glass) { DestroyWindow(glass); glass = g_glassWindow = nullptr; Log(L"start glass: off"); }
+				// Read live too, so the flyout's corners follow a change of the Corner radius setting at its next opening.
+				radius = GlassCornerRadius();
 				// Resting TAPs would only swap the acrylic the next time their flyout opens.
 				if (switched) for (const auto& surface : surfaces) if (surface.wake) SetEvent(surface.wake);
 			}
@@ -663,10 +686,10 @@ namespace StartGlass
 				DwmSetWindowAttribute(glass, DWMWA_CLOAK, &cloak, sizeof(cloak));
 				out = wantOut;
 			}
-			if (show != shown)
+			if (show != shown || (show && GetWindowLongPtrW(glass, GWLP_USERDATA) != radius))
 			{
-				// The TAPs read this to tell whether the glass shows, as the window itself always is out.
-				SetWindowLongPtrW(glass, GWLP_USERDATA, show);
+				// The TAPs read this to tell whether the glass shows, as the window itself always is out, and how round it is.
+				SetWindowLongPtrW(glass, GWLP_USERDATA, show ? radius : 0);
 				shown = show;
 			}
 #ifdef FLUIDGLASS_LOGS

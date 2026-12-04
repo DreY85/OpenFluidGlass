@@ -236,7 +236,6 @@ HRESULT AccentOverrider::MyCAccent__UpdateSolidFill(
 			GlassKernel::AlphaChannelReinterpreter marker{ true, maximized };
 			marker.SetIsPill((data->GetAccentPolicy()->AccentFlags & AccentFlagPill) != 0);
 			marker.SetIsSquare(!marker.GetIsPill() && GlassKernel::HasSquareCorners(window));
-			GlassEffectBrush::LogCorners(window, 3, marker.GetIsSquare());
 			marker.SetIsLight(light);
 			marker.SetIsClear(clear);
 			if ((light || Shared::g_explorerGlint) && !marker.GetIsPill()) marker.SetPaneSlot(GlassKernel::ExplorerPaneSlot(data));

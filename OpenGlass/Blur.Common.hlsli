@@ -64,20 +64,22 @@ static const minfloat3 grayFactor = minfloat3(0.2126, 0.7152, 0.0722);
 // edge shows the background from further inside, compressed, as on Apple's glass design.
 //----------------------------------------------------------------------------------
 
-// Bezel shape: 0 Squircle, 1 Circle, 2 Lip, 3 Bevel, 4 Lens, 5 Reeded, 6 Concave, 7 Cylinder, 8 Fresnel, 9 Prism,
+// Bezel shape: 0 Squircle, 1 Circle, 2 Lip, 3 Bevel, 4 Lens, 5 Reeded, 6 Concave, 7 Cylinder, 8 Fresnel, 9 Aurora,
 // 10 Waves, 11 Frosted, 12 Bubbles, 13 Kaleidoscope, 14 Kaleidoscope with 12 large slices, 15 Cracked glass, 16 Fluted,
-// 17 Ondulating, 18 Molten iridescent.
-// Reeded and the shapes from Prism on keep the Squircle edge and add a pattern over the whole glass.
+// 17 Ondulating, 18 Molten iridescent, 19 Starfield, 20 Winter.
+// Lens, Reeded, Cylinder and the shapes from Aurora on keep the Squircle edge. Lens and Cylinder magnify the backdrop
+// behind them, Aurora spreads bright parts of it into a spectrum, Starfield and Winter draw a sky behind the glass,
+// Winter snow and frost on it, the others add a pattern over the whole glass.
 int LgProfile()
 {
 	return (int)(fgRim.w + 0.5f);
 }
-// Bevel, Lens, Concave and Fresnel run their curve from the outline to the middle line instead of across the bezel.
-// Past this half height Lens, Concave, Fresnel and Cylinder grow their rise with the glass, so they keep their slope.
+// Bevel, Concave and Fresnel run their curve from the outline to the middle line instead of across the bezel.
+// Past this half height Concave and Fresnel grow their rise with the glass, so they keep their slope.
 static const float LgWholeSpan = 300.0f;
 bool LgWhole(int profile)
 {
-	return profile == 3 || profile == 4 || profile == 6 || profile == 8;
+	return profile == 3 || profile == 6 || profile == 8;
 }
 // Windows scales the desktop with its DPI. The optics run in logical pixels, the pixels at 100% scale that the settings
 // and the pattern sizes are given in, so the glass looks the same at any scale. This is how many physical pixels make
@@ -158,9 +160,9 @@ float LgHeight(float u)
 		float over = max(u - 0.85f, 0.0f);
 		return u - over * over / 0.3f;
 	}
-	if (profile == 4 || profile == 8)
+	if (profile == 8)
 	{
-		// Lens, and the Fresnel rings cut from it: thin at the outline and thickest along the middle line, where it is
+		// Fresnel: rings cut from a lens that is thin at the outline and thickest along the middle line, where it is
 		// level, so the halves meet smoothly.
 		float k = 1.0f - u;
 		return 1.0f - k * k;
@@ -650,12 +652,521 @@ float LgPaneWeight(float2 p)
 // made it a hot spot, so the facing is capped at what the best lit straight side gets (side). On the corners side-on
 // to the light the normal turns from the lit face to the far face. A low focus (an exponent near 0.1) makes both terms
 // jump there, so the corner showed a hard diagonal line. Near that turn the two now blend smoothly.
+// A rainbow across t = 0..1, red to violet, fading out at both ends: the colours of the Aurora glow.
+float3 LgSpectrum(float t)
+{
+	float hue = 0.78f * saturate(t);
+	float3 rgb = saturate(float3(abs(hue * 6.0f - 3.0f) - 1.0f, 2.0f - abs(hue * 6.0f - 2.0f), 2.0f - abs(hue * 6.0f - 4.0f)));
+	return rgb * pow(max(sin(3.14159265f * saturate(t)), 0.0f), 1.5f);
+}
+
 float LgRimFacing(float t, float side)
 {
 	const float turn = 0.25f;
 	float litFace = pow(clamp(max(t, turn), 0.0f, side), fgRim.y);
 	float farFace = 0.4f * pow(clamp(max(-t, turn), 0.0f, side), fgRim.y);
 	return lerp(farFace, litFace, smoothstep(-turn, turn, t));
+}
+
+//----------------------------------------------------------------------------------
+// Starfield (19) and Winter (20)
+//
+// Both draw a sky behind the glass, stars or snowflakes, on three layers at three depths. The far layer stays on the
+// screen like the wallpaper, the middle one travels with the window by 30% of its move and the near one by 60%, so
+// dragging a window slides them over each other. Seen through the bezel a layer bends as the backdrop does, a nearer
+// one, closer to the glass, by less. Nothing changes while a window stands still, so the glass stays idle.
+// Winter adds snow lying on the top edge, snow drifted into the bottom corners with glitter in it, and three ice
+// crystals stuck on the glass. Starfield's far layer also holds a nebula, Andromeda and a black hole. Previewed in
+// fluid-glass-tools\preview: starfield-plus, starfield-sky-2, winter, winter-frost and winter-snow-rime.
+//----------------------------------------------------------------------------------
+
+// Where a layer at depth k shows at p (logical screen pixels), with the bezel's shift pg there.
+float2 LgSkyPoint(float2 p, float2 pg, float k)
+{
+	return p - k * fgRect.xy / LgK() + (1.0f - k) * pg;
+}
+
+// How the bezel maps the screen onto a layer near a pixel. A star is drawn by its offset on the layer, turned back into
+// an offset on the screen. Where the bezel magnifies, that stretched a star into a dash 20 px long, so the stretch is
+// clamped to maxMag either way. Where the bezel folds the view, the layer point stays nearly still over many pixels and
+// a star smears whatever the clamp, as the backdrop does there, so it fades out with the stretch before the clamp.
+struct LgSkyMap
+{
+	float2 e;	// the direction of the stronger stretch
+	float2 s;	// screen pixels per layer pixel along e and across it, clamped
+	float fade;
+};
+// dgx, dgy: how the bezel's shift changes per logical pixel along x and along y.
+LgSkyMap LgSkyMapOf(float2 dgx, float2 dgy, float k, float maxMag)
+{
+	// The layer's change per logical pixel along x and along y, and the eigenvalues of J J^T, the squared stretches.
+	float2 jx = float2(1.0f, 0.0f) + (1.0f - k) * dgx;
+	float2 jy = float2(0.0f, 1.0f) + (1.0f - k) * dgy;
+	float g11 = jx.x * jx.x + jy.x * jy.x, g12 = jx.x * jx.y + jy.x * jy.y, g22 = jx.y * jx.y + jy.y * jy.y;
+	float root = sqrt((g11 - g22) * (g11 - g22) + 4.0f * g12 * g12);
+	float2 l = max(0.5f * float2(g11 + g22 + root, g11 + g22 - root), 1e-9f);
+	LgSkyMap m;
+	sincos(0.5f * atan2(2.0f * g12, g11 - g22 + 1e-9f), m.e.y, m.e.x);
+	m.s = rsqrt(clamp(l, 1.0f / (maxMag * maxMag), maxMag * maxMag));
+	m.fade = 1.0f - smoothstep(1.6f, 4.0f, rsqrt(l.y));
+	return m;
+}
+float2 LgSkyOffset(float2 d, LgSkyMap m)
+{
+	float2 across = float2(-m.e.y, m.e.x);
+	return m.e * (dot(d, m.e) * m.s.x) + across * (dot(d, across) * m.s.y);
+}
+float LgFbm(float2 x, float cell, uint seed)
+{
+	return (LgValueNoise(x, cell, seed) + 0.5f * LgValueNoise(x, cell * 0.5f, seed + 1u)
+		+ 0.25f * LgValueNoise(x, cell * 0.25f, seed + 2u)) / 1.75f;
+}
+
+// One star at most in each cell of a layer, its place, brightness and colour hashed from the cell. Most are faint, a
+// few bright. The colour follows the spectral class: B blue, A blue-white, F white, G yellow, K orange, M red. Faint
+// stars lean to red dwarfs, drawn a little smaller, bright ones to blue giants and a few orange and red giants. The light
+// is capped below white, so a bright star keeps its colour. The bright ones of the near layer get a cross of light along
+// the light angle and across it. Stars keep away from their cell's border, so the cell under the pixel is the only one
+// to look at.
+static const float3 c_lgStarColour[6] = { float3(0.50f, 0.65f, 1.00f), float3(0.75f, 0.84f, 1.00f), float3(1.00f, 0.97f, 0.90f),
+	float3(1.00f, 0.86f, 0.58f), float3(1.00f, 0.68f, 0.38f), float3(1.00f, 0.45f, 0.28f) };
+static const float c_lgFaintShare[5] = { 0.06f, 0.12f, 0.12f, 0.15f, 0.20f };	// B A F G K among faint stars, M the rest
+static const float c_lgBrightShare[5] = { 0.30f, 0.25f, 0.12f, 0.10f, 0.15f };	// the same among bright ones
+float3 LgStar(float2 q, LgSkyMap m, float cell, float density, uint seed, float rmax, bool spikes, float2 L)
+{
+	int2 c = int2(floor(q / cell));
+	[branch] if (LgHash(c, seed) >= density)
+	{
+		return 0;
+	}
+	float margin = spikes ? 0.3f : 0.2f;
+	float2 at = (float2(c) + margin + (1.0f - 2.0f * margin) * float2(LgHash(c, seed + 1u), LgHash(c, seed + 2u))) * cell;
+	float b = LgHash(c, seed + 3u);
+	b = b * b * b;
+	float pick = LgHash(c, seed + 4u), share = 0.0f;
+	float3 tint = c_lgStarColour[0];
+	[unroll] for (int i = 0; i < 5; i++)
+	{
+		share += lerp(c_lgFaintShare[i], c_lgBrightShare[i], b);
+		tint = pick > share ? c_lgStarColour[i + 1] : tint;
+	}
+	float r = (0.45f + rmax * b) * (pick > share && b < 0.3f ? 0.8f : 1.0f);	// red dwarfs are small
+	float2 d = LgSkyOffset(q - at, m);
+	float d2 = dot(d, d);
+	float light = (0.25f + 0.85f * b) * (exp(-d2 / (r * r)) + 0.12f * exp(-sqrt(d2) / (2.5f * r)));
+	[branch] if (spikes && b > 0.3f)
+	{
+		float a = dot(d, L), s = d.y * L.x - d.x * L.y;
+		light += 0.55f * b * (exp(-abs(a) / (7.0f * r) - s * s / 0.3025f) + exp(-abs(s) / (7.0f * r) - a * a / 0.3025f));
+	}
+	return min(light, 0.95f) * m.fade * tint;
+}
+
+float LgFbm4(float2 x, float cell, uint seed)
+{
+	return (LgValueNoise(x, cell, seed) + 0.5f * LgValueNoise(x, cell * 0.5f, seed + 1u)
+		+ 0.25f * LgValueNoise(x, cell * 0.25f, seed + 2u) + 0.125f * LgValueNoise(x, cell * 0.125f, seed + 3u)) / 1.875f;
+}
+
+// An emission nebula in the Milky Way at the far layer's point f, centred at at: hydrogen glowing pink-red in warped
+// wisps, a teal core of oxygen, dark dust globules and six young blue stars that light the gas. L runs along the band.
+// Returns its light and how much its dust hides of the stars behind.
+float3 LgNebula(float2 f, float2 at, float2 L, out float dust)
+{
+	dust = 0.0f;
+	float2 perp = float2(-L.y, L.x);
+	float u = dot(f - at, L), v = dot(f - at, perp);
+	[branch] if (abs(u) > 600.0f || abs(v) > 350.0f)
+	{
+		return 0;
+	}
+	float warp = 70.0f * (LgFbm(f, 140.0f, 301u) - 0.5f);
+	float su = (u + warp) / 175.0f, sv = (v + 0.6f * warp) / 100.0f;
+	float shape = exp(-(su * su + sv * sv));
+	float wisps = smoothstep(0.42f, 0.78f, LgFbm4(f, 55.0f, 311u));
+	float cu = (u - 20.0f) / 70.0f, cv = (v + 10.0f) / 45.0f;
+	float core = exp(-(cu * cu + cv * cv)) * smoothstep(0.35f, 0.7f, LgFbm(f, 40.0f, 321u));
+	float3 rgb = 0.32f * pow(shape, 0.8f) * (0.25f + 0.75f * wisps) * float3(1.0f, 0.32f, 0.42f)
+		+ 0.20f * core * float3(0.35f, 0.85f, 0.80f);
+	dust = shape * smoothstep(0.6f, 0.78f, LgFbm(f, 30.0f, 331u));
+	rgb *= 1.0f - 0.8f * dust;
+	static const float3 young[6] = { float3(-30.0f, -8.0f, 1.0f), float3(12.0f, 6.0f, 0.8f), float3(35.0f, -20.0f, 0.7f),
+		float3(-8.0f, 22.0f, 0.6f), float3(52.0f, 14.0f, 0.5f), float3(-55.0f, 4.0f, 0.5f) };
+	[unroll] for (int i = 0; i < 6; i++)
+	{
+		float2 d = f - (at + young[i].x * L + young[i].y * perp);
+		float d2 = dot(d, d);
+		rgb += young[i].z * (exp(-d2 / 1.6f) + 0.10f * exp(-sqrt(d2) / 4.0f)) * float3(0.70f, 0.80f, 1.0f);
+	}
+	return rgb;
+}
+
+// Andromeda (M31) where it sits in the real sky seen from inside the Milky Way. The band stands for the galactic plane
+// at about 19 px per degree, so M31, 21.57 degrees off it, lies 410 px from the band's axis (mid is the screen's middle,
+// L runs along the band). Drawn twice its real size: a warm bulge, a bluish disk about 120 x 38 px, the dust lane on its
+// near side and its companions M32 and M110. It bends through the bezel like a star (m). Returns its light and how much
+// its dust lane dims what lies behind.
+float3 LgAndromeda(float2 f, float2 mid, float2 L, LgSkyMap m, out float absorb)
+{
+	absorb = 0.0f;
+	float2 perp = float2(-L.y, L.x);
+	float2 d = LgSkyOffset(f - (mid - 409.83f * perp), m);
+	[branch] if (dot(d, d) > 160.0f * 160.0f)
+	{
+		return 0;
+	}
+	const float semi = 60.8f;	// the semi-major axis, px
+	float2 major = 0.76604444f * perp + 0.64278761f * L;	// galactic position angle 40
+	float2 nearSide = 0.64278761f * perp - 0.76604444f * L;	// 310
+	float u = dot(d, major) / semi, v = dot(d, nearSide) / semi;
+	float r = length(float2(u, v / 0.31f));
+	float rb = length(float2(u, v / 0.6f)) * semi;
+	float core = exp(-(rb / 2.6f) * (rb / 2.6f)) + 0.45f * exp(-rb / 8.0f);
+	float disk = 1.5f * (0.45f * exp(-r / 0.45f) + 0.18f * exp(-r) * (1.0f - smoothstep(1.0f, 1.35f, r)));
+	float3 rgb = core * float3(1.0f, 0.90f, 0.74f)
+		+ disk * lerp(float3(1.0f, 0.84f, 0.70f), float3(0.66f, 0.78f, 1.0f), smoothstep(0.1f, 0.9f, r));
+	float laneAt = (r - 0.55f) / 0.09f;
+	float lane = exp(-laneAt * laneAt) * smoothstep(0.0f, 0.5f, v / 0.31f) * (1.0f - smoothstep(0.75f, 1.0f, abs(u)));
+	rgb *= 1.0f - 0.55f * lane * float3(0.8f, 0.9f, 1.0f);
+	float d32 = length(d - 38.0f * (-0.023f * L - 0.403f * perp)) / 2.2f;
+	float d110 = length(d - 38.0f * (-0.426f * L + 0.434f * perp)) / 5.2f;
+	rgb += (0.35f * exp(-d32 * d32) + 0.07f * exp(-d110 * d110)) * float3(1.0f, 0.93f, 0.85f);
+	absorb = 0.135f * lane;
+	return 0.30f * rgb;
+}
+
+// A black hole at at, out on the right of the screen in dark sky, found by moving a window there. Its light is traced
+// through the Schwarzschild metric (G = c = M = 1, 8 logical px per M). A ray stays in one plane, so its path is u(phi)
+// with u = 1/r: u'' = 3u^2 - u, started at the viewer with u = 0 and u' = 1/b, b being the impact parameter. A thin
+// accretion disk from r = 6 (the innermost stable orbit) to 20 lies almost edge-on, the viewer 7 degrees above its plane,
+// turned 60 degrees on the screen. A ray meets that plane at phi0, phi0 + pi and phi0 + 2 pi, and the first crossing
+// between the radii is what the pixel shows: the near side across the shadow, the far side bent over and under it, thin
+// rings closer in. Rays that fall below r = 2, or still circle after 3 pi, are black. The others show the far sky where
+// they were bent from, as if it lay 16 M behind the hole, so the stars around it swing into arcs. Past b = 24 the bend
+// follows its series in 1/b and fades out between 240 and 480 px. No Doppler brightening, as in the film's look.
+// Returns where to look up the far sky, how much of it shows (0 in the shadow and on the disk) and the disk's light.
+float2 LgBlackHole(float2 f, float2 at, out float open, out float3 disk)
+{
+	const float scale = 8.0f, rin = 6.0f, rout = 20.0f, behind = 16.0f, pi = 3.14159265f;
+	const float sinEps = 0.12186934f, cosEps = 0.99254615f;
+	open = 1.0f;
+	disk = 0;
+	float b = length(f - at) / scale;
+	[branch] if (b >= 60.0f)
+	{
+		return f;
+	}
+	float bend;
+	[branch] if (b >= 24.0f)
+	{
+		float ib = 1.0f / b;
+		bend = (4.0f + (11.780972f + 42.666667f * ib) * ib) * ib * (1.0f - smoothstep(30.0f, 60.0f, b));
+	}
+	else
+	{
+		// The ray's direction on the screen in the disk's frame: along the disk and across it, up on the screen.
+		float2 d = (f - at) / scale;
+		float ca = (d.x * 0.5f + d.y * 0.8660254f) / max(b, 1e-6f), sa = (d.x * 0.8660254f - d.y * 0.5f) / max(b, 1e-6f);
+		const float h = 0.025f;
+		float u = 0.0f, w = 1.0f / max(b, 1e-3f), phi = 0.0f;
+		float target = atan2(-sinEps, sa * cosEps) + pi;	// the first crossing of the disk's plane, in (0, pi)
+		int order = 0;
+		bool hit = false, fell = true;
+		float hitR = 0.0f, hitPhi = 0.0f;
+		bend = 0.0f;
+		[loop] for (int i = 0; i < 380; i++)
+		{
+			float k1w = 3.0f * u * u - u;
+			float u2 = u + 0.5f * h * w, w2 = w + 0.5f * h * k1w;
+			float k2w = 3.0f * u2 * u2 - u2;
+			float u3 = u + 0.5f * h * w2, w3 = w + 0.5f * h * k2w;
+			float k3w = 3.0f * u3 * u3 - u3;
+			float u4 = u + h * w3, w4 = w + h * k3w;
+			float k4w = 3.0f * u4 * u4 - u4;
+			float un = u + h / 6.0f * (w + 2.0f * w2 + 2.0f * w3 + w4);
+			float wn = w + h / 6.0f * (k1w + 2.0f * k2w + 2.0f * k3w + k4w);
+			if (un > 0.5f)
+			{
+				break;
+			}
+			if (un < 0.0f)
+			{
+				bend = phi + h * u / (u - un) - pi;
+				fell = false;
+				break;
+			}
+			if (order < 3 && target <= phi + h)
+			{
+				float r = 1.0f / max(lerp(u, un, (target - phi) / h), 1e-9f);
+				if (r >= rin && r <= rout)
+				{
+					hit = true;
+					hitR = r;
+					hitPhi = target;
+					break;
+				}
+				target += pi;
+				order++;
+			}
+			u = un;
+			w = wn;
+			phi += h;
+		}
+		[branch] if (hit)
+		{
+			// Where on the disk: its azimuth, for streaks that run around it, long along it and fine across.
+			float s, c;
+			sincos(hitPhi, s, c);
+			float az = atan2(hitR * s * sa * sinEps - hitR * c * cosEps, hitR * s * ca);
+			az = az < 0.0f ? az + 2.0f * pi : az;
+			float rr = clamp(hitR, rin, rout);
+			float radial = (rin / rr) * (rin / rr) * sqrt(saturate(1.0f - 0.85f * sqrt(rin / rr)));
+			float outer = saturate((rr - (rout - 4.0f)) / 4.0f);
+			float streak = 0.55f + 0.45f * LgFbm(float2(az * 9.0f * pow(rr / rout, 0.3f), rr * 2.2f) * 40.0f, 40.0f, 401u);
+			float heat = saturate((rr - rin) / (rout - rin));
+			float3 tint = heat < 0.35f ? lerp(float3(1.0f, 1.0f, 0.95f), float3(0.97f, 0.80f, 0.58f), heat / 0.35f)
+				: lerp(float3(0.97f, 0.80f, 0.58f), float3(0.90f, 0.50f, 0.22f), (heat - 0.35f) / 0.65f);
+			float emit = 1.25f * radial * (1.0f - outer * outer) * streak * (order > 0 ? 0.85f : 1.0f);
+			disk = (1.0f - exp(-7.0f * emit)) * tint;	// soft saturation: the hot inner edge goes warm white
+			open = 0.0f;
+			return f;
+		}
+		[branch] if (fell)
+		{
+			open = 0.0f;
+			return f;
+		}
+	}
+	float land = b - behind * tan(clamp(bend, -1.4f, 1.4f));
+	return at + (f - at) * (land / max(b, 1e-6f));
+}
+
+// Starfield: three layers of stars and, in the far layer, the Milky Way, a band through the middle of the screen along
+// the light angle, its edge warped and clumpy, with a dark dust lane near its middle and many tiny stars in it. Also in
+// the far layer: an emission nebula in the band, Andromeda off it and, out on the right, a black hole that bends the far
+// sky around it. Returns the light to add over the glass and how much the dust lane darkens the glass. dark is 1 on a
+// dark glass and gates the stars and the band. soft is a gentler gate for the nebula, Andromeda and the disk, which
+// still show on mid-tone glass. Previewed in fluid-glass-tools\preview: starfield-sky-2.
+float3 LgStarfield(float2 p, float2 pg, float2 dgx, float2 dgy, float2 L, float dark, float soft, out float dust)
+{
+	LgSkyMap distant = LgSkyMapOf(dgx, dgy, 0.0f, 2.0f);
+	float2 screen = 1.0f / (fgFull.xy * LgK());	// the back buffer in logical pixels
+	float2 mid = 0.5f * screen, perp = float2(-L.y, L.x);
+	float open;
+	float3 light;
+	float2 f = LgBlackHole(LgSkyPoint(p, pg, 0.0f), float2(0.865f, 0.305f) * screen, open, light);
+	float3 glow = 0, far = 0;
+	dust = 0.0f;
+	[branch] if (open > 0.0f)
+	{
+		float nebulaDust, absorb;
+		light += LgNebula(f, mid + 330.0f * L + 40.0f * perp, L, nebulaDust) + LgAndromeda(f, mid, L, distant, absorb);
+		float u = dot(f - mid, perp) + 140.0f * (LgFbm(f, 520.0f, 71u) - 0.5f);
+		float band = exp(-(u / 230.0f) * (u / 230.0f));
+		float clump = 0.0f, lane = 0.0f;
+		[branch] if (abs(u) < 700.0f)
+		{
+			clump = smoothstep(0.3f, 0.75f, LgFbm(f, 150.0f, 81u));
+			float laneAt = (u - 25.0f - 90.0f * (LgFbm(f, 300.0f, 91u) - 0.5f)) / 30.0f;
+			lane = exp(-laneAt * laneAt) * smoothstep(0.35f, 0.6f, LgFbm(f, 400.0f, 95u));
+			float w = saturate(abs(u) / 230.0f);
+			float3 milk = w < 0.5f ? lerp(float3(1.0f, 0.92f, 0.80f), float3(0.92f, 0.92f, 0.95f), w * 2.0f)
+				: lerp(float3(0.92f, 0.92f, 0.95f), float3(0.70f, 0.80f, 1.0f), w * 2.0f - 1.0f);
+			glow = 0.13f * band * (0.3f + 0.7f * clump) * (1.0f - 0.85f * lane) * milk * (1.0f - absorb);
+			dust = 0.25f * lane;
+		}
+		float3 tiny = 0.7f * LgStar(f, distant, 7.0f, 0.04f + 0.5f * band * (0.4f + 0.6f * clump), 31u, 0.5f, false, L);
+		far = (0.8f * LgStar(f, distant, 20.0f, 0.45f, 21u, 0.9f, false, L) * (1.0f - 0.6f * lane) + tiny * (1.0f - 0.9f * lane))
+			* ((1.0f - 0.7f * nebulaDust) * (1.0f - absorb));
+	}
+	// The two nearer layers lie in front of the far sky, its dust and the black hole.
+	float3 nearer = LgStar(LgSkyPoint(p, pg, 0.3f), LgSkyMapOf(dgx, dgy, 0.3f, 2.0f), 46.0f, 0.5f, 22u, 1.4f, false, L)
+		+ 1.25f * LgStar(LgSkyPoint(p, pg, 0.6f), LgSkyMapOf(dgx, dgy, 0.6f, 2.0f), 120.0f, 0.6f, 23u, 2.4f, true, L);
+	return glow * dark + light * soft + (far + nearer) * (dark * sqrt(dark));	// dark to the power 1.5
+}
+
+// A snowflake held still in the air, one at most in each cell of a layer. Far and middle ones are small, a little drawn
+// out by their fall. The near ones are drawn by LgNearFlake.
+float LgFlake(float2 q, LgSkyMap m, float cell, float density, uint seed, float size)
+{
+	int2 c = int2(floor(q / cell));
+	[branch] if (LgHash(c, seed) >= density)
+	{
+		return 0.0f;
+	}
+	float2 at = (float2(c) + 0.25f + 0.5f * float2(LgHash(c, seed + 1u), LgHash(c, seed + 2u))) * cell;
+	float b = LgHash(c, seed + 3u);
+	float r = size * (0.6f + 0.8f * b);
+	float2 d = LgSkyOffset(q - at, m);
+	float light = exp(-(d.x * d.x + d.y * d.y / 1.5625f) / (r * r));
+	return light * (0.6f + 0.4f * b) * m.fade;
+}
+// The near flakes, out of focus as in a photo of falling snow: a soft blob, flat in its middle and fading out from 0.15
+// to 1.35 of its radius, without a rim. Each has a tone of its own, some white and more opaque, some grey and more
+// see-through. Returns how opaque the flake is at q, its colour in tint.
+float LgNearFlake(float2 q, LgSkyMap m, out float3 tint)
+{
+	const float cell = 120.0f, size = 6.5f;
+	const uint seed = 503u;
+	tint = 0;
+	int2 c = int2(floor(q / cell));
+	[branch] if (LgHash(c, seed) >= 0.30f)
+	{
+		return 0.0f;
+	}
+	float2 at = (float2(c) + 0.25f + 0.5f * float2(LgHash(c, seed + 1u), LgHash(c, seed + 2u))) * cell;
+	float b = LgHash(c, seed + 3u);
+	float r = size * (0.6f + 0.8f * b);
+	float d = length(LgSkyOffset(q - at, m));
+	float tone = LgHash(c, seed + 5u);
+	tint = lerp(float3(0.62f, 0.66f, 0.74f), float3(0.95f, 0.96f, 1.0f), smoothstep(0.25f, 0.75f, tone));
+	return (1.0f - smoothstep(0.15f * r, 1.35f * r, d)) * (0.30f + 0.35f * tone) * (0.6f + 0.4f * b) * m.fade;
+}
+// Winter's far and middle snowfall: how far a pixel turns snow white. Flakes are drawn out by their fall already, so the
+// bezel may stretch them less than stars, or they turn into lines.
+float LgSnowfall(float2 p, float2 pg, float2 dgx, float2 dgy)
+{
+	return 0.9f * LgFlake(LgSkyPoint(p, pg, 0.0f), LgSkyMapOf(dgx, dgy, 0.0f, 1.4f), 14.0f, 0.30f, 501u, 0.8f)
+		+ LgFlake(LgSkyPoint(p, pg, 0.3f), LgSkyMapOf(dgx, dgy, 0.3f, 1.4f), 36.0f, 0.35f, 502u, 1.5f);
+}
+
+// Fine grains of ice: the nearest of the hashed points around, each grain a little brighter or darker, faint seams.
+float LgIceGrain(float2 q, float cell, uint seed)
+{
+	int2 c0 = int2(floor(q / cell));
+	float f1 = 1e9f, f2 = 1e9f, id = 0.0f;
+	[unroll] for (int y = -1; y <= 1; ++y)
+	{
+		[unroll] for (int x = -1; x <= 1; ++x)
+		{
+			int2 c = c0 + int2(x, y);
+			float dist = length(q - (float2(c) + float2(LgHash(c, seed), LgHash(c, seed + 1u))) * cell);
+			bool closer = dist < f1;
+			f2 = closer ? f1 : min(f2, dist);
+			id = closer ? LgHash(c, seed + 2u) : id;
+			f1 = closer ? dist : f1;
+		}
+	}
+	return 0.78f + 0.14f * id + 0.06f * (1.0f - smoothstep(0.0f, 0.6f, f2 - f1));
+}
+// Winter's snow on the bottom edge, in the shape the rime had: thick in the bottom corners and along the very bottom,
+// thinning out steadily up and inward (in a corner from 90% to 10% between 20 and 80 px), a thin trace up the sides,
+// its reach ragged. As white as the snow on the top edge, with the same unevenness and a hint of icy grain. q: the
+// point in the glass, size: the glass. Returns its colour, how much it covers (a) and how thick it is (deep), which
+// sets how much glitter it holds.
+float3 LgSnowBed(float2 q, float2 size, out float a, out float deep)
+{
+	a = 0.0f;
+	deep = 0.0f;
+	float side = min(q.x, size.x - q.x), below = size.y - q.y;
+	float cold = max(max(exp(-below / 28.0f), 0.8f * exp(-side / 20.0f) * (0.3f + 0.7f * smoothstep(size.y * 0.25f, size.y, q.y))),
+		exp(-length(float2(side, below)) / 75.0f));
+	// The noise moves the reach by 0.15 at most, and the snow starts at 0.20.
+	[branch] if (cold < 0.05f)
+	{
+		return 0;
+	}
+	float front = cold + 0.22f * (LgFbm(q, 36.0f, 601u) - 0.5f) + 0.08f * (LgValueNoise(q, 9.0f, 602u) - 0.5f);
+	a = smoothstep(0.2f, 0.88f, front);
+	[branch] if (a <= 0.0f)
+	{
+		return 0;
+	}
+	deep = smoothstep(0.5f, 0.85f, front);
+	float grain = 1.0f - 0.2f * (1.0f - lerp(LgIceGrain(q, 2.6f, 611u), LgIceGrain(q, 4.2f, 621u), deep));
+	return float3(0.95f, 0.96f, 1.0f) * ((0.9f + 0.1f * LgValueNoise(q, 4.0f, 708u)) * grain);
+}
+// Glitter in the snow: one grain at most in each 3 px cell catches the light, more where the snow is thick. Most are
+// faint, the brightest get a tiny cross of light along the light angle L and across it, and about a third flash a hint
+// of rainbow fire (blue, violet, gold or pink).
+float3 LgSnowGlitter(float2 q, float a, float deep, float2 L)
+{
+	int2 c = int2(floor(q / 3.0f));
+	[branch] if (a <= 0.0f || LgHash(c, 713u) >= 0.06f + 0.12f * deep)
+	{
+		return 0;
+	}
+	float2 d = q - (float2(c) + 0.2f + 0.6f * float2(LgHash(c, 711u), LgHash(c, 712u))) * 3.0f;
+	float g = LgHash(c, 714u);
+	g *= g;
+	float along = dot(d, L), across = d.y * L.x - d.x * L.y;
+	float cross = g > 0.45f ? exp(-abs(along) / 1.8f - across * across / 0.2025f) + exp(-abs(across) / 1.8f - along * along / 0.2025f) : 0.0f;
+	float glint = (0.6f + 1.2f * g) * (exp(-dot(d, d) / 0.5f) + 0.6f * cross) * a;
+	float3 tint = float3(0.92f, 0.96f, 1.0f);
+	[branch] if (LgHash(c, 715u) < 0.35f)
+	{
+		float k = floor(LgHash(c, 716u) * 4.0f);
+		tint = k < 1.0f ? float3(0.35f, 0.80f, 1.0f) : k < 2.0f ? float3(0.70f, 0.50f, 1.0f) : k < 3.0f ? float3(1.0f, 0.80f, 0.35f)
+			: float3(1.0f, 0.55f, 0.80f);
+	}
+	return glint * tint;
+}
+// A six-armed ice crystal stuck on the glass, R px from its middle to an arm's tip, turned by turn radians: side
+// branches at 60 degrees toward the tips and a small hexagonal plate in the middle.
+float LgCrystal(float2 q, float2 center, float R, float turn)
+{
+	float2 d = q - center;
+	float r = length(d);
+	[branch] if (r > R + 3.0f)
+	{
+		return 0.0f;
+	}
+	const float sixth = 1.04719755f;
+	float th = atan2(d.y, d.x) - turn;
+	float a = th - floor(th / sixth) * sixth;
+	a = min(a, sixth - a);	// the angle to the nearest arm
+	float u = r * cos(a), v = r * sin(a);
+	float lw = 0.7f + 0.02f * R;
+	float f = u < R ? exp(-(v / lw) * (v / lw)) : 0.0f;
+	const float4 from = float4(0.32f, 0.52f, 0.72f, 0.88f);
+	const float4 reach = float4(0.30f, 0.26f, 0.18f, 0.09f);
+	[unroll] for (int i = 0; i < 4; ++i)
+	{
+		float along = 0.5f * (u - from[i] * R) + 0.866f * v;
+		float across = (-0.866f * (u - from[i] * R) + 0.5f * v) / lw;
+		f = max(f, along > 0.0f && along < reach[i] * R ? exp(-across * across) : 0.0f);
+	}
+	float plate = (r * cos(0.5f * sixth - a) - 0.16f * R) / lw;
+	f = max(f, max(plate < 0.0f ? 0.35f : 0.0f, exp(-plate * plate)));
+	return saturate(f);
+}
+// Winter's snow on the top edge: how deep it lies at x, 9.5 px on average with drifts up to 14 px, thinning to nothing
+// over the rounded corners it slid off.
+float LgSnowDepth(float x, float width, float radius)
+{
+	float t = 9.5f + 4.5f * (2.0f * LgValueNoise(float2(x, 0.0f), 70.0f, 301u) - 1.0f)
+		+ 2.4f * (2.0f * LgValueNoise(float2(x, 0.0f), 26.0f, 302u) - 1.0f)
+		+ 1.1f * (2.0f * LgValueNoise(float2(x, 0.0f), 9.0f, 303u) - 1.0f);
+	return max(t, 3.0f) * smoothstep(radius * 0.2f, radius * 2.8f, min(x, width - x));
+}
+// The snow at q in the glass: its colour, how much it covers, and how much it shades the glass just below it. It hangs a
+// little over the front like a cornice, white on top and blue underneath, crumbly at its lower edge, a lump's flank
+// toward the light a little brighter, and a few of its crystals sparkle. A short glass, the taskbar, gets less of it.
+float3 LgSnowCap(float2 q, float2 size, float radius, float2 L, out float cover, out float shade)
+{
+	cover = 0.0f;
+	shade = 0.0f;
+	[branch] if (q.y > radius + 32.0f)
+	{
+		return 0;
+	}
+	float scale = saturate(size.y / 150.0f);
+	float corner = max(radius, 4.0f);
+	float t = LgSnowDepth(q.x, size.x, corner) * scale;
+	float k = q.x < radius ? radius - q.x : q.x > size.x - radius ? q.x - (size.x - radius) : 0.0f;
+	float depth = q.y - (radius - sqrt(max(radius * radius - k * k, 0.0f)));	// below the top outline
+	float edge = t + 0.8f * (LgValueNoise(q, 3.0f, 304u) - 0.5f);
+	float there = smoothstep(0.2f, 1.0f, t);
+	cover = saturate(edge - depth + 0.5f) * there;
+	shade = cover < 0.99f ? 0.25f * exp(-max(depth - edge, 0.0f) / 3.5f) * there : 0.0f;
+	float s = saturate(depth / max(t, 0.5f));
+	float slope = 0.5f * scale * (LgSnowDepth(q.x + 1.0f, size.x, corner) - LgSnowDepth(q.x - 1.0f, size.x, corner));
+	float3 snow = lerp(float3(0.95f, 0.96f, 1.0f), float3(0.58f, 0.66f, 0.82f), pow(smoothstep(0.5f, 1.0f, s), 1.2f))
+		* (0.9f + 0.1f * LgValueNoise(q, 4.0f, 305u)) * (1.0f + 0.10f * clamp(-slope * L.x, -1.0f, 1.0f));
+	int2 c = int2(floor(q / 3.0f));
+	float2 sd = q - ((float2(c) + 0.5f) * 3.0f + (float2(LgHash(c, 311u), LgHash(c, 312u)) - 0.5f) * 1.5f);
+	float spark = LgHash(c, 313u) < 0.06f ? exp(-dot(sd, sd) / 0.35f) * (1.0f - smoothstep(0.4f, 0.8f, s)) * (0.6f + 0.6f * LgHash(c, 314u)) : 0.0f;
+	return snow + spark * float3(0.9f, 0.95f, 1.0f);
 }
 
 void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out LgPaneSample pane)
@@ -683,7 +1194,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	float bezel = clamp(fgOptics.y, 1.0f, shortHalf);
 	float d = -max(LgDepth(p), 0.0f);
 	float u = saturate(-d / bezel);
-	// The curve runs across the bezel. Bevel, Lens, Concave and Fresnel run it across the whole glass, up to the middle
+	// The curve runs across the bezel. Bevel, Concave and Fresnel run it across the whole glass, up to the middle
 	// line. The shadow lift and the glint keep following the bezel either way.
 	int profile = LgProfile();
 	float span = LgWhole(profile) ? shortHalf : bezel;
@@ -691,7 +1202,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	// How high the curve rises over its span. Bevel keeps the steepness that Bezel and Thickness set, one thickness of
 	// rise per bezel width, and carries that slope on to the middle line. Spread over the whole glass, the thickness
 	// alone made the slope several times flatter on a large window and the bevel hardly bent anything.
-	// Lens, Concave and Fresnel follow the same rule with 300 px in place of the bezel: from a glass 600 px high on they
+	// Concave and Fresnel follow the same rule with 300 px in place of the bezel: from a glass 600 px high on they
 	// keep the slope they have there. Smaller glass, the taskbar too, keeps one thickness of rise.
 	float rise = fgOptics.z * (profile == 3 ? span / bezel : max(span / LgWholeSpan, 1.0f));
 	float2 center = (rect.xy + rect.zw) * 0.5f;
@@ -700,20 +1211,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	float2 n = 0, N = float2(0.0f, 1.0f), pg = 0, pr = 0, pb = 0;
 	float rimWeight = 1.0f;
 	float ring = 0.0f;	// Fresnel: where the pixel lies across its ring, 0 at the outer step to 1 at the inner one
-	[branch] if (profile == 7)
-	{
-		// Cylinder: one glass rod along the long side of the glass, curved only across the short side. Near its sides
-		// the rod turns steep and squeezes the backdrop, as a real one does. The steepest part is capped at 84 degrees.
-		bool alongX = halfSize.y <= halfSize.x;
-		float s = clamp((alongX ? p.y - center.y : p.x - center.x) / shortHalf, -0.995f, 0.995f);
-		float h = sqrt(1.0f - s * s);
-		float rod = fgOptics.z * max(shortHalf / LgWholeSpan, 1.0f);
-		float slope = rod / shortHalf * abs(s) / h;
-		n = alongX ? float2(0.0f, sign(s)) : float2(sign(s), 0.0f);
-		N = normalize(float2(-slope, 1.0f));
-		LgShift(n, N, rod * h + fgLook.w, pg, pr, pb);
-	}
-	else [branch] if (v < 1.0f)
+	[branch] if (v < 1.0f)
 	{
 		// Edge normal, pointing out of the glass.
 		float2 e = float2(1.0f, 0.0f);
@@ -742,6 +1240,15 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 			pb = clamp(pb - n * (o * 1.06f), -limit, limit);
 		}
 	}
+	// The optimized compile (fxc /O1) drops the v < 1 test above and keeps the edge normal of every pixel. On the flat top
+	// n then pointed to the nearest side, and the realistic reflection lit the top half of the glass and dimmed the bottom
+	// half, a seam across the middle. curve is 1 on the bezel and 0 on the flat top by plain arithmetic, which the
+	// optimizer cannot fold into that test, so n is 0 past the curve again, as the code above means it.
+	float curve = saturate((1.0f - v) * 4096.0f);
+	n *= curve;
+	// Reeded and Waves take their ribs' normal over the last fifth of the bezel (ribTop, set below), not in one pixel at
+	// its inner edge, where the light the surface catches would step.
+	float ribTop = 0.0f;
 	// Realistic glass: drawn or float glass is never quite flat. Slow swells about 240 px apart, tied to the window, tilt
 	// its surface a little, so straight lines behind it waver as the window moves. 180 turns the slope of the noise into
 	// a shift of at most about 1.5 px on a window and 1.9 px over a whole screen, as previewed (real-glass.png).
@@ -755,8 +1262,43 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 		pr = clamp(pr + swell, -limit, limit);
 		pb = clamp(pb + swell, -limit, limit);
 	}
-	// Reeded, Prism and Waves add a pattern over the whole glass, bezel included, on top of the edge.
-	[branch] if (profile == 5 || profile == 9 || profile == 10)
+	// Lens and Cylinder: a magnifier over the whole glass, inside the plain bezel. The middle shows the backdrop behind
+	// it 2 times larger (Cylinder 1.7 times, across its short side only), and toward the outline the picture squeezes
+	// back so it meets the bezel. A sample comes from r / M + (1 - 1 / M) r^4 of the way out, where r runs from 0 in
+	// the middle to 1 at the outline: through a superellipse (n = 8) that fills the glass for the Lens, straight across
+	// the rod for the Cylinder. Red magnifies a little less and blue a little more, by a quarter of the dispersion.
+	// The largest shift is 0.4725 (1 - 1 / M) of the half size (of its diagonal for the Lens, to stay on the safe side).
+	// A sample may move at most limit pixels, so a large window magnifies less, with no extra GPU work: at a reach of
+	// 158 px the Lens shows about 1.8 times at 1200 x 800 and 1.4 times maximized on a 1920 x 1080 screen.
+	[branch] if (profile == 4 || profile == 7)
+	{
+		float2 q = p - center;
+		float r, extent;
+		if (profile == 7)
+		{
+			// The rod lies along the long side.
+			q = halfSize.y <= halfSize.x ? float2(0.0f, q.y) : float2(q.x, 0.0f);
+			r = saturate(length(q) / shortHalf);
+			extent = shortHalf;
+		}
+		else
+		{
+			float2 a = pow(abs(q) / max(halfSize, 1.0f), 8.0f);
+			r = saturate(pow(a.x + a.y, 0.125f));
+			extent = length(halfSize);
+		}
+		float ior = fgOptics.x;
+		float3 grow = 1.0f + ((profile == 7 ? 1.7f : 2.0f) - 1.0f)
+			* max(float3(ior - 0.25f * fgLook.x, ior, ior + 0.25f * fgLook.x) - 1.0f, 0.0f) / max(ior - 1.0f, 1e-3f);
+		float3 k = 1.0f - 1.0f / grow;
+		k *= min(1.0f, limit / (0.4725f * extent * max(k.z, 1e-3f)));
+		float squeeze = 1.0f - r * r * r;
+		pr = clamp(pr - q * (k.x * squeeze), -limit, limit);
+		pg = clamp(pg - q * (k.y * squeeze), -limit, limit);
+		pb = clamp(pb - q * (k.z * squeeze), -limit, limit);
+	}
+	// Reeded and Waves add a pattern over the whole glass, bezel included, on top of the edge.
+	[branch] if (profile == 5 || profile == 10)
 	{
 		float2 m;
 		float slope, depth;
@@ -770,14 +1312,6 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 			m = float2(sign(s), 0.0f);
 			slope = 0.4f * abs(s);
 			depth = 2.0f * width;
-		}
-		else if (profile == 9)
-		{
-			// Prism: the whole glass is a wedge, thickest on the side facing the light. The backdrop shifts the same
-			// way everywhere and, with dispersion, every edge behind the glass splits into a rainbow.
-			m = -float2(cos(fgRim.z), sin(fgRim.z));
-			slope = 0.35f;
-			depth = fgOptics.z + fgLook.w;
 		}
 		else
 		{
@@ -794,14 +1328,13 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 		pg = clamp(pg + qg, -limit, limit);
 		pr = clamp(pr + qr, -limit, limit);
 		pb = clamp(pb + qb, -limit, limit);
-		// On the flat top the ribs and the ripples catch the light at half the rim strength. A prism's even tilt would
-		// only brighten the whole glass, so it leaves the rim light to the edge.
-		[flatten] if (v >= 1.0f && profile != 9)
-		{
-			n = m;
-			N = M;
-			rimWeight = 0.5f;
-		}
+		// On the flat top the ribs and the ripples catch the light at half the rim strength. The bezel hands over to them
+		// across its last fifth, so the rim light and the reflection run on without a step. A blend, not a v >= 1 test:
+		// the optimized compile lost that test as well and left the flat top without the ribs' light.
+		ribTop = smoothstep(0.8f, 1.0f, v);
+		n = lerp(n, m, ribTop);
+		N = lerp(N, M, ribTop);
+		rimWeight = lerp(rimWeight, 0.5f, ribTop);
 	}
 	// Kaleidoscope: hexagonal cells 68 px apart, one centred on the middle of the glass. Each cell repeats the backdrop
 	// under a 30 degree wedge of itself twelve times around its centre, mirrored like the view down a kaleidoscope.
@@ -1068,6 +1601,10 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 
 	float luminance = dot(background.rgb, float3(0.2126f, 0.7152f, 0.0722f));
 	background.rgb = max(lerp(luminance.xxx, background.rgb, fgLook.y), 0.0f);
+	// Winter's snow on the bottom edge and its crystals: a glass under 200 px either way, the taskbar, a small popup, gets
+	// neither. They go on with the snow on the top edge, after the tint and readability (see the end).
+	float2 glassSize = rect.zw - rect.xy;
+	bool winterFrost = profile == 20 && min(glassSize.x, glassSize.y) >= 200.0f;
 	// Readability: where the background is too bright for white text, the glass darkens it. A negative value means
 	// dark text (light mode): there the glass lightens a background that is too dark, the mirror of the same rule.
 	luminance = dot(background.rgb, float3(0.2126f, 0.7152f, 0.0722f));
@@ -1197,17 +1734,17 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	// two sides, weighted by how much its edge points to each. On a straight side this reads exactly what it did
 	// before, and with the light on a diagonal so do the corner facing it and the one facing away. The normals the
 	// ribs and ripples set on the flat top keep their plain lean toward the light.
-	float facing;
-	[branch] if (rimWeight < 1.0f)
-	{
-		facing = LgRimFacing(dot(n, L), sideFacing);
-	}
-	else
-	{
-		facing = n.x * n.x * LgRimFacing(sign(n.x) * L.x, sideFacing)
-			+ n.y * n.y * LgRimFacing(sign(n.y) * L.y, sideFacing);
-	}
-	rimLight = ((1.0f - N.y) * facing * fgRim.x * rimWeight).xxx;
+	// A blend by rimWeight, not a rimWeight < 1 test: the optimized compile (fxc /O1) took that test as always true,
+	// as it did with v < 1 above, and put the dark wedge back on the side-on corners.
+	float plain = saturate(2.0f - 2.0f * rimWeight);
+	float facing = lerp(n.x * n.x * LgRimFacing(sign(n.x) * L.x, sideFacing) + n.y * n.y * LgRimFacing(sign(n.y) * L.y, sideFacing),
+		LgRimFacing(dot(n, L), sideFacing), plain);
+	// On Lip and Waves the rim light keeps to a line along the outline, fading over about 6 px. Spread over their whole
+	// slope it read as a milky band across a dark backdrop. Their ribs and ripples on the flat top keep theirs. The other
+	// shapes keep it over the whole slope, where it gives the bezel its volume.
+	bool lineOnly = profile == 2 || profile == 10;
+	float rimLine = lineOnly ? max(exp(d / 6.0f), ribTop) : 1.0f;
+	rimLight = ((1.0f - N.y) * facing * fgRim.x * rimWeight * rimLine).xxx;
 	[branch] if (conv[0].w > 0.5f)
 	{
 		// The existing refracted sample carries the local backdrop colour.
@@ -1231,7 +1768,10 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	{
 		// The Fresnel reflection lies on the surface, above the tint: the room in front of the screen, a cool white,
 		// brighter on the side toward the light, as the rim light falls. toward is 0.5 on the flat top, where n is 0.
-		float toward = 0.5f + 0.5f * dot(n, L);
+		// How much it favours that side follows how far the surface leans, |N.x|, so it fades out where the glass turns
+		// level at the inner edge of the bezel instead of stepping there, which drew a pill shape across the window.
+		float lean = saturate(abs(N.x) * 16.0f);
+		float toward = 0.5f + 0.5f * dot(n, L) * lean;
 		rimLight += reflectance * (0.12f + 0.55f * toward * toward) * float3(0.92f, 0.96f, 1.0f) * saturate(background.a);
 	}
 	[branch] if (profile == 11)
@@ -1245,9 +1785,113 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 		background.rgb *= 1.0f + 0.21f * dot(grain.xy, L) / 0.9f;
 		rimLight += (0.056f + 0.42f * brightness) * sparkle * saturate(background.a);
 	}
-	// The light the bubbles, the cracks, the ribs, the rings and the film catch stays as bright as the rim light, whatever
-	// the tint and readability do.
-	rimLight += (bubbleLight + crackLight + ribLight + fresnelLight + moltenLight) * saturate(background.a);
+	// Aurora: a bright part of the backdrop spreads into a spectrum through itself along the light angle, red on the side
+	// away from the light, green over the source and violet toward the light. 24 reads on each side, up to 80 px
+	// away, find how much brighter the backdrop is there than under the pixel. Each read is one tap of the backdrop
+	// at the middle of the blur kernel, blurred across only. With 12 reads 6.7 px apart its sharp edges showed as
+	// separate stripes, one per colour. 3.3 px apart they blend into one band, as in the preview (prism-9).
+	// GetFluidGlassReach keeps 80 px of current pixels around a change.
+	// Over text the backdrop is blurred across only, so the rows stay sharp, and with the brightness under the pixel alone
+	// the glow fell to nothing on each row and peaked between them: stripes. The brightness it is measured against is now
+	// the reads nearest the pixel, 8 on each side and the pixel itself, weighted by a triangle, so the rows average out.
+	// No extra reads. A soft cap on the glow keeps dense white text from saturating it and keeps its hue. The gain of 1.17
+	// keeps the mean glow over the wallpaper as before (preview atmo-1: stripes 44% to 7% over text).
+	float3 prismLight = 0;
+	[branch] if (profile == 9)
+	{
+		float2 at = conv[0].x * input.tex1.xy + conv[1].x * input.tex1.zw + conv[2].x * input.tex2.xy
+			+ conv[3].x * input.tex2.zw + conv[4].x * input.tex3.xy + conv[5].x * input.tex3.zw
+			+ conv[6].x * input.tex4.xy + conv[7].x * input.tex4.zw;
+		at /= max(conv[0].x + conv[1].x + conv[2].x + conv[3].x + conv[4].x + conv[5].x + conv[6].x + conv[7].x, 1e-4f);
+		const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+		float2 stride = L * (min(80.0f, limit) / 24.0f) * texPx;
+		// Only the 8 nearest reads on each side are held for the mean, the far ones are used as they come, so the shader
+		// keeps few registers for every profile.
+		float towardTap[8], awayTap[8];
+		float bright = smoothstep(0.06f, 0.45f, dot(texture0.SampleLevel(sampler0, at, 0.0f).rgb, luma));
+		float brightWeight = 1.0f;
+		[unroll] for (int i = 1; i <= 8; ++i)
+		{
+			towardTap[i - 1] = smoothstep(0.06f, 0.45f, dot(texture0.SampleLevel(sampler0, at + stride * i, 0.0f).rgb, luma));
+			awayTap[i - 1] = smoothstep(0.06f, 0.45f, dot(texture0.SampleLevel(sampler0, at - stride * i, 0.0f).rgb, luma));
+			float w = 1.0f - i / 9.0f;
+			bright += w * (towardTap[i - 1] + awayTap[i - 1]);
+			brightWeight += 2.0f * w;
+		}
+		bright /= brightWeight;
+		[unroll] for (int j = 1; j <= 8; ++j)
+		{
+			float f = (j - 0.5f) / 24.0f;
+			prismLight += max(towardTap[j - 1] - bright, 0.0f) * LgSpectrum(0.5f - 0.5f * f)
+				+ max(awayTap[j - 1] - bright, 0.0f) * LgSpectrum(0.5f + 0.5f * f);
+		}
+		[unroll] for (int k = 9; k <= 24; ++k)
+		{
+			float f = (k - 0.5f) / 24.0f;
+			float toward = smoothstep(0.06f, 0.45f, dot(texture0.SampleLevel(sampler0, at + stride * k, 0.0f).rgb, luma));
+			float away = smoothstep(0.06f, 0.45f, dot(texture0.SampleLevel(sampler0, at - stride * k, 0.0f).rgb, luma));
+			prismLight += max(toward - bright, 0.0f) * LgSpectrum(0.5f - 0.5f * f) + max(away - bright, 0.0f) * LgSpectrum(0.5f + 0.5f * f);
+		}
+		prismLight *= 1.3f * 3.0f / 24.0f * 1.17f;
+		float glow = dot(prismLight, luma) / 0.6f;
+		prismLight /= sqrt(sqrt(1.0f + glow * glow * glow * glow));
+	}
+	// The light the bubbles, the cracks, the ribs, the rings, the film and the aurora catch stays as bright as the rim
+	// light, whatever the tint and readability do.
+	rimLight += (bubbleLight + crackLight + ribLight + fresnelLight + moltenLight + prismLight) * saturate(background.a);
+	// Starfield and Winter lay their sky, crystals and snow over the finished glass. est is what the glass shows here: the
+	// tint, the backdrop through it and the light on it. They blend into that, as on the previews, and the difference goes
+	// on with the rim light, so neither the tint nor readability touches them. The bezel's shift changes per logical pixel
+	// by dgx along x and dgy along y. Those are taken here, outside any branch that differs from pixel to pixel.
+	float2 dgx = ddx_fine(pg) * LgK(), dgy = ddy_fine(pg) * LgK();
+	[branch] if (profile == 19 || profile == 20)
+	{
+		float2 skyLight = float2(cos(fgRim.z), sin(fgRim.z));
+		float3 est0 = color.rgb + (1.0f - color.a) * background.rgb + rimLight;
+		float shade0 = dot(saturate(est0), float3(0.2126f, 0.7152f, 0.0722f));
+		float dark = 1.0f - smoothstep(0.12f, 0.6f, shade0);
+		float3 est = est0;
+		[branch] if (profile == 19)
+		{
+			float dust;
+			float3 sky = LgStarfield(p, pg, dgx, dgy, skyLight, dark, 1.0f - smoothstep(0.25f, 0.8f, shade0), dust);
+			est = est * (1.0f - dust * dark) + sky;
+		}
+		else
+		{
+			// Behind the glass the snowfall, which the snow on the bottom edge covers. On the glass that snow, as white as
+			// the snow on top and like it not greyed by readability, its glitter, the crystals and, on top of all, the snow
+			// on the top edge.
+			float2 q = p - rect.xy;
+			float bedCover = 0.0f, bedDeep = 0.0f;
+			float3 bed = 0;
+			[branch] if (winterFrost)
+			{
+				bed = LgSnowBed(q, glassSize, bedCover, bedDeep);
+			}
+			float gate = 0.3f + 0.7f * dark;
+			float flakes = saturate(LgSnowfall(p, pg, dgx, dgy) * gate) * (1.0f - bedCover);
+			est = lerp(est, float3(0.93f, 0.95f, 1.0f), flakes);
+			// The near flakes lie over the others in their own colour, white or grey.
+			float3 nearTint;
+			float nearFlake = saturate(LgNearFlake(LgSkyPoint(p, pg, 0.6f), LgSkyMapOf(dgx, dgy, 0.6f, 1.4f), nearTint) * gate)
+				* (1.0f - bedCover);
+			est = lerp(est, nearTint, nearFlake);
+			[branch] if (winterFrost)
+			{
+				est = lerp(est, bed, bedCover) + LgSnowGlitter(q, bedCover, bedDeep, skyLight);
+				// Clear of where Explorer puts text: the status bar bottom left, the view buttons bottom right.
+				float crystal = max(max(LgCrystal(q, float2(glassSize.x - 32.0f, glassSize.y - 52.0f), 20.0f, 0.30f),
+					LgCrystal(q, float2(14.0f, glassSize.y - 74.0f), 11.0f, 1.10f)),
+					LgCrystal(q, float2(glassSize.x - 72.0f, glassSize.y - 26.0f), 8.0f, 0.70f));
+				est = lerp(est, float3(0.93f, 0.97f, 1.0f) * (1.0f - color.a), 0.9f * crystal);
+			}
+			float cover, shade;
+			float3 snow = LgSnowCap(q, glassSize, min(fgTex.z / LgK(), 0.5f * min(glassSize.x, glassSize.y)), skyLight, cover, shade);
+			est = lerp(est * (1.0f - shade), snow, cover);
+		}
+		rimLight += (est - est0) * saturate(background.a);
+	}
 	pane.backdrop.rgb += rimLight * saturate(pane.backdrop.a);
 }
 

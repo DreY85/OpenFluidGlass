@@ -50,8 +50,27 @@ namespace OpenGlass::Shared
 		bool explorerClearPane{ false };
 		bool shadowLift{ false };	// light mode readability lifts only dark backdrops, tinted toward the wallpaper
 		// Physical pixels per logical pixel, the system DPI / 96. The settings above are logical pixels, as at 100% scale.
+		// A monitor can have a scale of its own (GetMonitorScale below). This one stands in until the monitors are read.
 		float dpiScale{ 1.f };
+		// A tooltip or a small popup: under 60 logical pixels on its short side and 640 on its long one. Its glass stays
+		// plain, without refraction or rim, and the window keeps the corners Windows gives it. Fluid Glass turned a 25 px
+		// tooltip into a pill with a bright rim. Width and height are physical pixels, scale is the one of the monitor the
+		// glass is on.
+		bool IsSmallGlass(float width, float height, float scale) const
+		{
+			const float shortSide = width < height ? width : height;
+			const float longSide = width < height ? height : width;
+			return shortSide < 60.f * scale && longSide < 640.f * scale;
+		}
 	} g_fluidGlass{};
+	// Each monitor can have its own scale, 150% on a laptop panel and 100% on an external screen for one. The glass
+	// takes the scale of the monitor it is drawn on, and the band DWM redraws around a change takes the largest. Points
+	// are physical desktop pixels. Until RefreshMonitorScales has read the monitors, both give g_fluidGlass.dpiScale.
+	// RefreshMonitorScales asks Windows, so it runs where DWM already asks about windows and monitors, never while
+	// the glass is drawn. The other two only read what it stored.
+	void RefreshMonitorScales(bool force);
+	float GetMonitorScale(float x, float y);
+	float GetLargestMonitorScale();
 	inline bool g_explorerGlint{};
 	// Realistic glass: the green of the glass toward its edge, the Fresnel reflection and slow swells, on every shape.
 	inline bool g_realisticGlass{ true };

@@ -168,5 +168,6 @@ namespace OpenGlass
 		);
 		static float GetBlurExpansion();
 		static float GetFluidGlassReach();
+		static float GetFluidGlassReach(float scale);
 	};
 }

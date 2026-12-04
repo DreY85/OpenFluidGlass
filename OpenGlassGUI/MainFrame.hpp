@@ -31,6 +31,10 @@ namespace OpenGlass
 		void CreateUpdatesCard(wxWindow* panel, wxSizer* sizer);
 		void RefreshUpdateNotice();
 		void CheckForUpdatesNow();
+		void CreateCrashGuardCard(wxWindow* panel, wxSizer* sizer);
+		void RefreshCrashGuard();
+		void PromptCrashGuard();
+		void ResetCrashGuard(bool confirm);
 		void CreatePresetsTab();
 		void CreateDiagnosticsTab();
 		void CreateThemeTab();
@@ -160,6 +164,10 @@ namespace OpenGlass
 		wxButton* m_btnCheckUpdates{ nullptr };
 		wxStaticText* m_updateStatus{ nullptr };
 		std::optional<UpdateCheck::Release> m_pendingUpdate;
+
+		// Crash guard (the service keeps its state in HKLM)
+		wxStaticText* m_crashGuardStatus{ nullptr };
+		wxButton* m_btnResetCrashGuard{ nullptr };
 
 		// System Tab
 		wxCheckBox* m_chkDisableGlassOnBattery{ nullptr };
