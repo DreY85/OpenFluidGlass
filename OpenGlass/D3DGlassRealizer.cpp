@@ -703,7 +703,9 @@ HRESULT CD3DGlassRealizer::Render(
 		cbPS.fgLimit = { GetFluidGlassReach(monitorScale), params.pill ? 1.f : 0.f, optics ? (params.light ? fg.grainLight : fg.grain) : 0.f, material.shadowLift ? 1.f : 0.f };
 		cbPS.fgFull = { 1.f / static_cast<float>(backBufferDesc.Width), 1.f / static_cast<float>(backBufferDesc.Height), optics ? material.clarity : 0.f, material.blur * monitorScale };
 		// Never 0: the shader divides by it.
-		cbPS.fgDpi = { monitorScale, Shared::g_realisticGlass ? 1.f : 0.f, 0.f, 0.f };
+		// The direction toward the light, once per draw instead of once per pixel (LgLight).
+		const float lightAngle = fg.lightDegrees * 3.14159265f / 180.f;
+		cbPS.fgDpi = { monitorScale, Shared::g_realisticGlass ? 1.f : 0.f, std::cos(lightAngle), std::sin(lightAngle) };
 	}
 	if (memcmp(&m_cbPS, &cbPS, sizeof(cbPS)) != 0)
 	{

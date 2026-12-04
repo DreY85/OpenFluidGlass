@@ -805,45 +805,6 @@ namespace
 		return nullptr;
 	}
 
-	// Temporary diagnostics for the minimize pause of 2026-12-03, remove before the release: how often a kept edge was
-	// found, and what differs between a new edge and the nearest kept one with the same letters.
-	size_t g_titleEdgeHits{};
-	void DescribeNearestTitleEdge(const TitleEdge& wanted, wchar_t* text, size_t size)
-	{
-		for (const auto& kept : g_titleEdges)
-		{
-			if (kept.style != wanted.style || kept.runs.size() != wanted.runs.size())
-			{
-				continue;
-			}
-			bool sameLetters = true;
-			for (size_t i = 0; i < kept.runs.size() && sameLetters; i++)
-			{
-				sameLetters = kept.runs[i].SameGlyphs(wanted.runs[i]);
-			}
-			if (!sameLetters)
-			{
-				continue;
-			}
-			const float dx = wanted.runs.front().baseline.x - kept.runs.front().baseline.x;
-			const float dy = wanted.runs.front().baseline.y - kept.runs.front().baseline.y;
-			float spread{};
-			for (size_t i = 0; i < kept.runs.size(); i++)
-			{
-				spread = (std::max)(spread, std::abs(wanted.runs[i].baseline.x - kept.runs[i].baseline.x - dx));
-				spread = (std::max)(spread, std::abs(wanted.runs[i].baseline.y - kept.runs[i].baseline.y - dy));
-			}
-			const auto& t = kept.transform;
-			swprintf_s(
-				text, size,
-				L"same letters kept, moved by (%.3f, %.3f) with spread %.3f, kept transform [%.3f %.3f %.3f %.3f %.2f %.2f], kept dpi %.0f/%.0f, kept step (%.2f, %.2f), device %s",
-				dx, dy, spread, t._11, t._12, t._21, t._22, t._31, t._32, kept.dpiX, kept.dpiY, kept.step.x, kept.step.y,
-				kept.device.get() == wanted.device.get() ? L"same" : L"other"
-			);
-			return;
-		}
-		swprintf_s(text, size, L"no kept edge with the same letters");
-	}
 }
 
 void CaptionTextHandler::MyID2D1DeviceContext_DrawTextLayout(
@@ -958,21 +919,9 @@ void CaptionTextHandler::MyID2D1DeviceContext_DrawTextLayout(
 		realization = FindTitleEdge(wanted);
 		if (realization)
 		{
-			g_titleEdgeHits++;
 			return realization;
 		}
-		// Temporary diagnostics, remove before the release.
-		auto mark = std::chrono::steady_clock::now();
-		const auto lap = [&mark]()
-		{
-			const auto now = std::chrono::steady_clock::now();
-			const double spent = std::chrono::duration<double, std::milli>(now - mark).count();
-			mark = now;
-			return spent;
-		};
-		double outlinesMs{}, widenMs{}, combineMs{}, realizationMs{};
 		const auto outlines = BuildLetterOutlines(factory.get(), wanted.runs);
-		outlinesMs = lap();
 		const float tolerance = D2D1::ComputeFlatteningTolerance(wanted.transform, dpiX, dpiY);
 		winrt::com_ptr<ID2D1PathGeometry> edge{};
 		winrt::com_ptr<ID2D1GeometrySink> edgeSink{};
@@ -1001,7 +950,6 @@ void CaptionTextHandler::MyID2D1DeviceContext_DrawTextLayout(
 				return realization;
 			}
 			grownSink->SetFillMode(D2D1_FILL_MODE_WINDING);
-			lap();
 			if (
 				FAILED(outlines.group->Widen(2.f * pixel, round.get(), nullptr, tolerance, grownSink.get())) ||
 				FAILED(grownSink->Close())
@@ -1009,23 +957,19 @@ void CaptionTextHandler::MyID2D1DeviceContext_DrawTextLayout(
 			{
 				return realization;
 			}
-			widenMs = lap();
 			if (FAILED(grown->CombineWithGeometry(outlines.group.get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, tolerance, edgeSink.get())))
 			{
 				return realization;
 			}
-			combineMs = lap();
 		}
 		else
 		{
 			// The part of the letters that the same letters, moved one pixel away from the light, leave uncovered.
 			const auto shift = D2D1::Matrix3x2F::Translation(step.x, step.y);
-			lap();
 			if (FAILED(outlines.group->CombineWithGeometry(outlines.group.get(), D2D1_COMBINE_MODE_EXCLUDE, &shift, tolerance, edgeSink.get())))
 			{
 				return realization;
 			}
-			combineMs = lap();
 		}
 		if (
 			FAILED(edgeSink->Close()) ||
@@ -1033,28 +977,6 @@ void CaptionTextHandler::MyID2D1DeviceContext_DrawTextLayout(
 		)
 		{
 			return winrt::com_ptr<ID2D1GeometryRealization>{};
-		}
-		realizationMs = lap();
-		{
-			wchar_t nearest[400]{};
-			DescribeNearestTitleEdge(wanted, nearest, std::size(nearest));
-			UINT32 glyphs{};
-			for (const auto& run : wanted.runs)
-			{
-				glyphs += static_cast<UINT32>(run.indices.size());
-			}
-			const auto& m = wanted.transform;
-			wchar_t line[1024]{};
-			swprintf_s(
-				line,
-				L"[OpenGlass] title edge new: style %d, visual %p, %s, %zu runs, %u glyphs, em %.2f, at (%.3f, %.3f), transform [%.3f %.3f %.3f %.3f %.2f %.2f], dpi %.0f/%.0f, %zu hits since the last new | %s | outlines %.1f ms, widen %.1f ms, combine %.1f ms, realization %.1f ms\n",
-				style, static_cast<void*>(g_dwriteTextVisual), windowState.active ? L"active" : L"inactive",
-				wanted.runs.size(), glyphs, wanted.runs.front().emSize, at.x, at.y,
-				m._11, m._12, m._21, m._22, m._31, m._32, dpiX, dpiY, g_titleEdgeHits, nearest,
-				outlinesMs, widenMs, combineMs, realizationMs
-			);
-			OutputDebugStringW(line);
-			g_titleEdgeHits = 0;
 		}
 		wanted.realization = realization;
 		g_titleEdges.emplace_front(std::move(wanted));

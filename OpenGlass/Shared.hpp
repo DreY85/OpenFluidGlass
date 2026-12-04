@@ -54,13 +54,13 @@ namespace OpenGlass::Shared
 		float dpiScale{ 1.f };
 		// A tooltip or a small popup: under 60 logical pixels on its short side and 640 on its long one. Its glass stays
 		// plain, without refraction or rim, and the window keeps the corners Windows gives it. Fluid Glass turned a 25 px
-		// tooltip into a pill with a bright rim. Width and height are physical pixels, scale is the one of the monitor the
-		// glass is on.
-		bool IsSmallGlass(float width, float height, float scale) const
+		// tooltip into a pill with a bright rim. Width and height are physical pixels, monitorScale is the scale of the
+		// monitor the glass is on.
+		bool IsSmallGlass(float width, float height, float monitorScale) const
 		{
 			const float shortSide = width < height ? width : height;
 			const float longSide = width < height ? height : width;
-			return shortSide < 60.f * scale && longSide < 640.f * scale;
+			return shortSide < 60.f * monitorScale && longSide < 640.f * monitorScale;
 		}
 	} g_fluidGlass{};
 	// Each monitor can have its own scale, 150% on a laptop panel and 100% on an external screen for one. The glass

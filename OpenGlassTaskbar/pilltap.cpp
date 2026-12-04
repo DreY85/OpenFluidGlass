@@ -218,14 +218,19 @@ namespace
 			m_timer.Interval(std::chrono::milliseconds(500));
 			m_iconSize = static_cast<int>(ReadPillSetting(PillIconSize));
 			m_style = ReadStyle();
+			m_haloSettings = ReadHaloSettings();
 			m_timer.Tick([this](auto&&, auto&&)
 			{
-				m_iconSize = static_cast<int>(ReadPillSetting(PillIconSize));
-				// A new pill size or radius changes no button, so it would not republish on its own: force it.
-				if (const auto style = ReadStyle(); style != m_style)
+				if (SettingsChanged())
 				{
-					m_style = style;
-					m_published = false;
+					m_iconSize = static_cast<int>(ReadPillSetting(PillIconSize));
+					m_haloSettings = ReadHaloSettings();
+					// A new pill size or radius changes no button, so it would not republish on its own: force it.
+					if (const auto style = ReadStyle(); style != m_style)
+					{
+						m_style = style;
+						m_published = false;
+					}
 				}
 				Update();
 				ScanHalos(m_published);
@@ -355,9 +360,67 @@ namespace
 			return value;
 		}
 
+		// The halo's registry values. The tick reads them again only after a change (SettingsChanged).
+		struct HaloSettings
+		{
+			DWORD textStyle{}, mode{}, strength{}, size{};
+		};
+
+		static HaloSettings ReadHaloSettings()
+		{
+			const DWORD size = ReadDwm(L"FluidGlassGrayTextSize", 300);
+			return { ReadPillSetting(PillTrayTextStyle), (std::min<DWORD>)(ReadDwm(L"FluidGlassGrayText", 1), 2),
+				(std::min<DWORD>)(ReadDwm(L"FluidGlassGrayTextStrength", 60), 100), std::clamp<DWORD>(((std::min<DWORD>)(size, 100000) + 50) / 100, 1, 10) };
+		}
+
+		// Windows sets a watch's event when its key changes. A key that cannot be watched counts as changed on every tick,
+		// so its settings are read twice a second as before.
+		struct KeyWatch
+		{
+			explicit KeyWatch(const wchar_t* keyPath) : path(keyPath) {}
+			KeyWatch(const KeyWatch&) = delete;
+			KeyWatch& operator=(const KeyWatch&) = delete;
+			~KeyWatch()
+			{
+				if (key) RegCloseKey(key);
+				if (changed) CloseHandle(changed);
+			}
+
+			// True when the key changed or is not watched. The next change is asked for before the settings are read, so a
+			// change made while they are read still sets the event.
+			bool Changed()
+			{
+				if (watching && WaitForSingleObject(changed, 0) != WAIT_OBJECT_0) return false;
+				if (!changed) changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+				if (changed && !key && RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_NOTIFY, &key) != ERROR_SUCCESS) key = nullptr;
+				watching = changed && key &&
+					RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC, changed, TRUE) == ERROR_SUCCESS;
+				if (!watching && key)
+				{
+					RegCloseKey(key);
+					key = nullptr;
+				}
+				return true;
+			}
+
+			const wchar_t* path{};
+			HKEY key{};
+			HANDLE changed{};
+			bool watching{};
+		};
+
+		// The pill settings and the DWM key (pill radius, halo) are read again after a change of either key, and every 5 s
+		// anyway, for the machine's values in HKLM, which are not watched.
+		bool SettingsChanged()
+		{
+			const bool pills = m_pillsWatch.Changed();
+			const bool dwm = m_dwmWatch.Changed();
+			return pills || dwm || ++m_settingsTicks % 10 == 0;
+		}
+
 		HaloStyle ReadHalo() const
 		{
-			const DWORD style = ReadPillSetting(PillTrayTextStyle);
+			const DWORD style = m_haloSettings.textStyle;
 			if (style)
 			{
 				HIGHCONTRASTW contrast{ sizeof(contrast) };
@@ -366,9 +429,7 @@ namespace
 				const double scale = root ? root.RasterizationScale() : 1.0;
 				return { 0, 0, 0, style, m_trayGrid.ActualTheme() == wux::ElementTheme::Light, static_cast<float>(scale > 0 ? 1.0 / scale : 1.0) };
 			}
-			const DWORD size = ReadDwm(L"FluidGlassGrayTextSize", 300);
-			return { (std::min<DWORD>)(ReadDwm(L"FluidGlassGrayText", 1), 2), (std::min<DWORD>)(ReadDwm(L"FluidGlassGrayTextStrength", 60), 100),
-				std::clamp<DWORD>(((std::min<DWORD>)(size, 100000) + 50) / 100, 1, 10) };
+			return { m_haloSettings.mode, m_haloSettings.strength, m_haloSettings.size };
 		}
 
 		// The tray's text and glyph icons (network, volume, battery, language, clock) are XAML TextBlocks, so the GDI halo
@@ -1016,6 +1077,9 @@ namespace
 		bool m_trayDumped{};
 		PillStyle m_style{};
 		HaloStyle m_halo{};
+		HaloSettings m_haloSettings{};
+		KeyWatch m_pillsWatch{ PillSettingsKey }, m_dwmWatch{ L"Software\\Microsoft\\Windows\\DWM" };
+		unsigned m_settingsTicks{};
 		std::map<void*, Halo> m_halos;
 		size_t m_haloCount{};
 		bool m_haloFailed{};

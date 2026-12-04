@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.0.6
+
+### Glass shapes
+
+- Eleven new bezel shapes. An info icon next to the list describes every shape.
+- Frosted is fine etched glass. Only the colours behind it come through, with small sparkles toward the light.
+- Bubbles shows air bubbles at three depths, blurred at the back and larger with soft shadows at the front.
+- Kaleidoscope mirrors the backdrop into small six-sided rosettes. Kaleidoscope, large, 12 slices makes one kaleidoscope as big as the window and costs more GPU time.
+- Cracked glass is a web of cracks with depth. Each crack shows a bright fracture face that catches the light and bends the backdrop.
+- Fluted cuts the glass into narrow strips, each lit on one side and shaded toward the other.
+- Ondulating has horizontal ribs that wave up and down, so edges behind the glass break into steps.
+- Molten iridescent has melted swells, a rainbow film like oil or soap, and glints from a light fixed to the screen.
+- Aurora replaces Prism. Bright parts of the backdrop glow into a spectrum along the light angle, like the northern lights.
+- Starfield shows stars at three depths and the Milky Way behind the glass, over dark backdrops. Dragging a window slides the depths over each other.
+- Winter lays snow on the top edge, drifts and sparkling ice crystals in the bottom corners, and snowflakes at three depths that slide over each other as a window moves.
+- Lens is now a magnifier and Cylinder a glass rod that magnifies across its short side. Both keep the Squircle edge.
+- Each Fresnel ring is now a small lens, with a thin dark step and a lit line.
+
+### Glass
+
+- Realistic glass, on by default. The edge and the steep bezel turn slightly green, the bezel reflects more at a grazing angle, and slow swells move the backdrop by up to 2 px.
+- The optics, the corner radius and the softness follow the display scale of the monitor the glass is on, so the glass keeps its size at 125%, 150% and above, also with monitors at different scales.
+- On Windows 11 24H2 and later the glass takes each window's own corner radius. Maximized, snapped and full-screen windows get square glass.
+- Fixed: the glass could show two tones, lighter at the top and darker at the bottom, with a seam across the middle.
+- Rim light on Lip and Waves is a thin line along the outline instead of a milky band over the whole slope. The other shapes keep the light on the slope. A bright pill at the inner edge of the bezel is gone.
+- The two corners side-on to the light no longer show a dark wedge across the bezel.
+- The glass shader does a little less work for every pixel.
+
+### Settings app
+
+- A Crash guard card on the System tab. When the guard has turned the glass off after repeated DWM crashes, the app says so at startup, and Try the glass again clears the guard and restarts the service.
+- The two presets are named Fluid Clear and Fluid Regular.
+
+### File Explorer
+
+- New text style Etched with rim: a one pixel rim all around the letters, a shadow around light text and a light edge around dark text.
+- A wallpaper change no longer flashes the navigation pane white.
+
+### Taskbar, Start and Search
+
+- Pills and the Start glass that another program minimizes or maximizes are put back at once.
+- The pills no longer stay frozen when the taskbar is not the first XAML host the module finds.
+- The Start and Search flyouts round their own fill and outline to the glass corner radius, so their 8 px corners no longer show past the glass.
+- The taskbar reads its settings again only after they change, instead of twice a second.
+
+### Title bars
+
+- Title text edges are kept by their letters, so equal titles get equal edges and a title is not rebuilt each time it is drawn.
+
+### Installer
+
+- The installer waits for the glass service to stop before it replaces files, and clears the crash guard on install and uninstall.
+
 ## 1.0.5
 
 ### Update check

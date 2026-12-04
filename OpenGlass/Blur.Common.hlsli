@@ -25,7 +25,8 @@ cbuffer BlurPSConstants : register(b0)
 	float4 fgClearPane;  // normalized empty part of the file view, or zeros
 	float4 fgLimit;		// longest refraction shift in pixels, 1 for a pill cut to its rounded outline, grain strength,
 						// 1 for the shadow lift in light mode
-	float4 fgDpi;		// physical pixels per logical pixel (the system DPI / 96), unused, unused, unused
+	float4 fgDpi;		// physical pixels per logical pixel (the monitor's DPI / 96), 1 for realistic glass,
+						// the direction toward the light (cos and sin of the light angle)
 };
 
 Texture2D<float4> texture0 : register(t0);
@@ -87,6 +88,13 @@ bool LgWhole(int profile)
 float LgK()
 {
 	return fgDpi.x;
+}
+
+// The direction toward the light, (cos, sin) of the light angle in fgRim.z. The CPU works it out once per draw, so no
+// pixel computes it.
+float2 LgLight()
+{
+	return fgDpi.zw;
 }
 
 // Depth inside the glass outline in logical pixels, at a point p in logical pixels; zero on the outline.
@@ -392,7 +400,7 @@ float LgFlutedPhase(float2 p, float2 center)
 {
 	float x = (p.x - center.x) / LgFlutedWidth;
 	float f = x - floor(x);
-	return (cos(fgRim.z) < 0.0f ? f : 1.0f - f) * LgFlutedWidth;
+	return (LgLight().x < 0.0f ? f : 1.0f - f) * LgFlutedWidth;
 }
 
 // Cracked glass: a web of cracks like a broken pane, after a close photo of one. The cracks run along the edges of
@@ -1130,6 +1138,25 @@ float LgCrystal(float2 q, float2 center, float R, float turn)
 	f = max(f, max(plate < 0.0f ? 0.35f : 0.0f, exp(-plate * plate)));
 	return saturate(f);
 }
+// The arm tip of that crystal that points most toward the light catches it as a star: a bright point with four rays,
+// two along the light and two across it, a third of the arm long.
+float LgCrystalStar(float2 q, float2 center, float R, float turn, float2 L)
+{
+	float2 d0 = q - center;
+	[branch] if (dot(d0, d0) > 6.25f * R * R + 16.0f)
+	{
+		return 0.0f;
+	}
+	const float sixth = 1.04719755f;
+	float k = round((atan2(L.y, L.x) - turn) / sixth);
+	float2 arm = float2(cos(turn + k * sixth), sin(turn + k * sixth));
+	float2 d = q - (center + R * arm);
+	float along = dot(d, L), across = d.y * L.x - d.x * L.y;
+	float ray = 0.33f * R;
+	float core = exp(-dot(d, d) / (0.02f * R * R + 0.5f));
+	float rays = exp(-abs(along) / ray - across * across / 0.3f) + exp(-abs(across) / ray - along * along / 0.3f);
+	return saturate(dot(arm, L)) * (core + 0.8f * rays);
+}
 // Winter's snow on the top edge: how deep it lies at x, 9.5 px on average with drifts up to 14 px, thinning to nothing
 // over the rounded corners it slid off.
 float LgSnowDepth(float x, float width, float radius)
@@ -1387,7 +1414,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 		const float squeeze = 2.6f * LgFlutedWidth, shoulder = 0.25f * LgFlutedWidth;
 		float dx = phase < shoulder ? -squeeze + 2.0f * squeeze * smoothstep(0.0f, shoulder, phase)
 			: squeeze - 2.0f * squeeze * (phase - shoulder) / (LgFlutedWidth - shoulder);
-		dx *= cos(fgRim.z) < 0.0f ? 1.0f : -1.0f;
+		dx *= LgLight().x < 0.0f ? 1.0f : -1.0f;
 		float2 room = max(limit - LgFlutedBlur, 0.0f);
 		pg = clamp(pg + float2(dx, 0.0f), -room, room);
 		pr = pg;
@@ -1511,7 +1538,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	[branch] if (profile == 15)
 	{
 		float2 q = p - rect.xy;
-		float2 Lc = float2(cos(fgRim.z), sin(fgRim.z));
+		float2 Lc = LgLight();
 		// A soft glare, a reflection of the room: it stays put on the screen while the window moves under it. Each piece
 		// reflects it from its own lean, so it breaks into facets that light up one by one as the window moves.
 		float2 screenHalf = 0.5f / fullPx;
@@ -1568,7 +1595,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	[branch] if (profile == 12)
 	{
 		float2 q = p - rect.xy;
-		float2 toLight = float2(cos(fgRim.z), sin(fgRim.z));
+		float2 toLight = LgLight();
 		// A disc blurred by 2.5 px is close to a Gaussian dot of the same area. The four nearest cells hold every
 		// dot that reaches this pixel.
 		const float deepCell = 18.0f;
@@ -1679,7 +1706,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	float ribLight = 0.0f;
 	[branch] if (profile == 17)
 	{
-		float sl = sin(fgRim.z) < 0.0f ? 1.0f : -1.0f;	// +1: the light comes from above
+		float sl = LgLight().y < 0.0f ? 1.0f : -1.0f;	// +1: the light comes from above
 		float away = saturate(rib.s * sl);
 		float seam = min(rib.v, 28.0f - rib.v) / 0.8f;
 		background.rgb *= (1.0f - 0.10f * away * away) * (1.0f - 0.40f * exp(-seam * seam));
@@ -1695,7 +1722,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	float fresnelLight = 0.0f;
 	[branch] if (profile == 8 && v < 1.0f)
 	{
-		float lit = smoothstep(-0.25f, 0.25f, dot(n, float2(cos(fgRim.z), sin(fgRim.z))));
+		float lit = smoothstep(-0.25f, 0.25f, dot(n, LgLight()));
 		float s = 2.0f * ring - 1.0f;
 		float atStep = min(ring, 1.0f - ring) * 40.0f / 0.8f;
 		float atLine = (ring * 40.0f - 1.6f) / 0.6f;
@@ -1727,7 +1754,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 
 	// Rim light: how steep the bezel is and how much it faces the light.
 	// The opposite edge catches a weaker reflection, like light leaving through the far side.
-	float2 L = float2(cos(fgRim.z), sin(fgRim.z));
+	float2 L = LgLight();
 	float sideFacing = max(abs(L.x), abs(L.y));
 	// On the two corners side-on to the light, dot(n, L) crosses 0 halfway round the curve, so the facing fell to
 	// its floor there and left a dark wedge across the whole depth of the bezel. A corner now takes the light of its
@@ -1842,11 +1869,12 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	// Starfield and Winter lay their sky, crystals and snow over the finished glass. est is what the glass shows here: the
 	// tint, the backdrop through it and the light on it. They blend into that, as on the previews, and the difference goes
 	// on with the rim light, so neither the tint nor readability touches them. The bezel's shift changes per logical pixel
-	// by dgx along x and dgy along y. Those are taken here, outside any branch that differs from pixel to pixel.
-	float2 dgx = ddx_fine(pg) * LgK(), dgy = ddy_fine(pg) * LgK();
+	// by dgx along x and dgy along y. The profile is the same for every pixel of a draw, and no branch around this one
+	// differs from pixel to pixel, so they are taken inside it, and only the sky shapes pay for them.
 	[branch] if (profile == 19 || profile == 20)
 	{
-		float2 skyLight = float2(cos(fgRim.z), sin(fgRim.z));
+		float2 dgx = ddx_fine(pg) * LgK(), dgy = ddy_fine(pg) * LgK();
+		float2 skyLight = LgLight();
 		float3 est0 = color.rgb + (1.0f - color.a) * background.rgb + rimLight;
 		float shade0 = dot(saturate(est0), float3(0.2126f, 0.7152f, 0.0722f));
 		float dark = 1.0f - smoothstep(0.12f, 0.6f, shade0);
@@ -1882,9 +1910,20 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 				est = lerp(est, bed, bedCover) + LgSnowGlitter(q, bedCover, bedDeep, skyLight);
 				// Clear of where Explorer puts text: the status bar bottom left, the view buttons bottom right.
 				float crystal = max(max(LgCrystal(q, float2(glassSize.x - 32.0f, glassSize.y - 52.0f), 20.0f, 0.30f),
-					LgCrystal(q, float2(14.0f, glassSize.y - 74.0f), 11.0f, 1.10f)),
+					LgCrystal(q, float2(14.0f, glassSize.y - 48.0f), 11.0f, 1.10f)),
 					LgCrystal(q, float2(glassSize.x - 72.0f, glassSize.y - 26.0f), 8.0f, 0.70f));
-				est = lerp(est, float3(0.93f, 0.97f, 1.0f) * (1.0f - color.a), 0.9f * crystal);
+				// Ice in front of the glass, so the tint does not grey it: white along the arms, pale blue at their edges
+				// and in the plate, which keeps them visible on the white drift. Over them the snow's glitter, a cell off
+				// its own, and a star on the tip toward the light.
+				[branch] if (crystal > 0.0f)
+				{
+					float3 ice = lerp(float3(0.62f, 0.78f, 0.96f), float3(0.97f, 0.99f, 1.0f), smoothstep(0.4f, 0.85f, crystal));
+					est = lerp(est, ice, 0.9f * crystal) + LgSnowGlitter(q + 1.5f, crystal, 1.0f, skyLight);
+				}
+				float star = LgCrystalStar(q, float2(glassSize.x - 32.0f, glassSize.y - 52.0f), 20.0f, 0.30f, skyLight)
+					+ LgCrystalStar(q, float2(14.0f, glassSize.y - 48.0f), 11.0f, 1.10f, skyLight)
+					+ LgCrystalStar(q, float2(glassSize.x - 72.0f, glassSize.y - 26.0f), 8.0f, 0.70f, skyLight);
+				est += 0.9f * star * float3(0.95f, 0.98f, 1.0f);
 			}
 			float cover, shade;
 			float3 snow = LgSnowCap(q, glassSize, min(fgTex.z / LgK(), 0.5f * min(glassSize.x, glassSize.y)), skyLight, cover, shade);
