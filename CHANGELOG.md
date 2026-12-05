@@ -4,7 +4,15 @@
 
 ### Glass shapes
 
-- Eleven new bezel shapes. An info icon next to the list describes every shape.
+- Eighteen new bezel shapes next to Squircle, Circle and Lip. An info icon next to the list describes every shape.
+- Bevel has straight slopes from every edge to the middle.
+- Lens is a magnifier. The middle shows the backdrop 2 times larger, and the edge keeps the Squircle bezel.
+- Reeded lays vertical ribs over the glass, each showing a narrow, squeezed strip of the backdrop.
+- Concave is thin in the middle and shows the backdrop smaller.
+- Cylinder is a glass rod along the long side. It magnifies the backdrop across the short side, and the edge keeps the Squircle bezel.
+- Fresnel is a lens cut into rings. Each ring is a small lens too, with a thin dark step and a lit line.
+- Aurora makes bright parts of the backdrop glow into a spectrum along the light angle, like the northern lights.
+- Waves spreads soft round ripples from the middle.
 - Frosted is fine etched glass. Only the colours behind it come through, with small sparkles toward the light.
 - Bubbles shows air bubbles at three depths, blurred at the back and larger with soft shadows at the front.
 - Kaleidoscope mirrors the backdrop into small six-sided rosettes. Kaleidoscope, large, 12 slices makes one kaleidoscope as big as the window and costs more GPU time.
@@ -12,11 +20,8 @@
 - Fluted cuts the glass into narrow strips, each lit on one side and shaded toward the other.
 - Ondulating has horizontal ribs that wave up and down, so edges behind the glass break into steps.
 - Molten iridescent has melted swells, a rainbow film like oil or soap, and glints from a light fixed to the screen.
-- Aurora replaces Prism. Bright parts of the backdrop glow into a spectrum along the light angle, like the northern lights.
 - Starfield shows stars at three depths and the Milky Way behind the glass, over dark backdrops. Dragging a window slides the depths over each other.
 - Winter lays snow on the top edge, drifts and sparkling ice crystals in the bottom corners, and snowflakes at three depths that slide over each other as a window moves.
-- Lens is now a magnifier and Cylinder a glass rod that magnifies across its short side. Both keep the Squircle edge.
-- Each Fresnel ring is now a small lens, with a thin dark step and a lit line.
 
 ### Glass
 
@@ -24,7 +29,6 @@
 - The optics, the corner radius and the softness follow the display scale of the monitor the glass is on, so the glass keeps its size at 125%, 150% and above, also with monitors at different scales.
 - On Windows 11 24H2 and later the glass takes each window's own corner radius. Maximized, snapped and full-screen windows get square glass.
 - Fixed: the glass could show two tones, lighter at the top and darker at the bottom, with a seam across the middle.
-- Rim light on Lip and Waves is a thin line along the outline instead of a milky band over the whole slope. The other shapes keep the light on the slope. A bright pill at the inner edge of the bezel is gone.
 - The two corners side-on to the light no longer show a dark wedge across the bezel.
 - The glass shader does a little less work for every pixel.
 
