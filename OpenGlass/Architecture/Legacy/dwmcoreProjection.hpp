@@ -59,6 +59,7 @@ namespace OpenGlass::dwmcore
 	struct CDirtyRegion;
 	struct CDesktopTree : CVisualTree
 	{
+		inline static PVOID* vftable{nullptr};
 	};
 	struct CVisual : CResource
 	{

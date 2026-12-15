@@ -10,6 +10,7 @@
 #include "GlassFrameDemodernizer.hpp"
 #include "GlassFrameEnhancer.hpp"
 #include "GlassReflectionHandler.hpp"
+#include "WindowMotionHandler.hpp"
 #include "GlassRenderer.hpp"
 #include "GlassIntegrity.hpp"
 #include "CustomThemeAtlasLoader.hpp"
@@ -126,6 +127,7 @@ void GlassEngine::Startup()
 			GlassFrameEnhancer::Startup();
 			GlassFrameDemodernizer::Startup();
 			GlassReflectionHandler::Startup();
+			WindowMotionHandler::Startup();
 			transaction.Commit();
 			GlassKernel::RedrawAllTopLevelWindow(true);
 		}
@@ -142,6 +144,7 @@ void GlassEngine::Shutdown()
 
 	{
 		HookHelper::HookTransaction transaction{ HookHelper::HookMode::Remove };
+		WindowMotionHandler::Shutdown();
 		GlassReflectionHandler::Shutdown();
 		GlassFrameDemodernizer::Shutdown();
 		GlassFrameEnhancer::Shutdown();

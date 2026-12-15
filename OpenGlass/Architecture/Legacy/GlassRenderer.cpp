@@ -5,6 +5,9 @@
 #include "Shared.hpp"
 #include "GlassKernel.hpp"
 #include "GlassRenderer.hpp"
+#include "WindowMotionHandler.hpp"
+#include "CustomThemeAtlasLoader.hpp"
+#include "WindowDropletRealizer.hpp"
 #include "GlassRealizer.hpp"
 #include "D3DGlassRealizer.hpp"
 #include "ReflectionRealizer.hpp"
@@ -62,6 +65,7 @@ namespace OpenGlass::GlassRenderer
 		std::variant<std::monostate, CGlassRealizer, CD3DGlassRealizer> m_glassRealizer{};
 		CReflectionRealizer m_reflectionRealizer{};
 		CMaterialRealizer m_materialRealizer{};
+		CWindowDropletRealizer m_dropletRealizer{};
 	};
 
 	ReflectionContext g_reflectionContext{};
@@ -81,6 +85,106 @@ namespace OpenGlass::GlassRenderer
 	bool g_colorIsOpaque{};
 	bool g_shapeIsRectangles{};
 	bool g_renderTargetIgnoresAlpha{};
+	// A motion marker waiting for dwmcore's own fill call (the marker branch in MyCDrawingContext_DrawGeometry).
+	struct PendingMotion
+	{
+		bool pending{};
+		unsigned slot{};
+		D2D1_RECT_F picture{};
+		dwmcore::CD2DContext* d2dContext{};
+	};
+	PendingMotion g_pendingMotion{};
+
+	// The colours of one glass brush, from the brush alpha DWM drew (GlassKernel::AlphaChannelReinterpreter).
+	GlassKernel::CRealizedGlassColorizationParameters RealizeColorization(const GlassKernel::AlphaChannelReinterpreter& reinterpreter)
+	{
+		const auto active = reinterpreter.GetIsActive();
+		const auto maximized = reinterpreter.GetIsMaximized();
+		return GlassKernel::RealizeWindowColorization(
+			GlassKernel::GetBaseColor(Shared::IsTransparencyDisabled(), maximized),
+			GlassKernel::GetSourceColor(active, reinterpreter.GetIsLight(), reinterpreter.UsesClearLightMaterial()),
+			GlassKernel::GetColorizationOpacity(active, maximized),
+			Shared::IsTransparencyDisabled(),
+			false,
+			reinterpreter.GetIsLight(),
+			reinterpreter.UsesClearLightMaterial()
+		);
+	}
+
+	// False when the glass is a flat colour whatever is behind it: transparency is off, or the colour is opaque.
+	bool IsTranslucent(const GlassKernel::CRealizedGlassColorizationParameters& realized)
+	{
+		return !(
+			Shared::IsTransparencyDisabled() ||
+			Shared::IsGlassFullyOpaque(
+				realized.color.a,
+				realized.blurBalance,
+				realized.afterglowBalance
+			)
+		);
+	}
+
+	// The glass realizer's parameters for one glass brush. color is the brush's flat colour in the target's colour space.
+	void FillGlassParams(
+		const GlassKernel::AlphaChannelReinterpreter& reinterpreter,
+		const GlassKernel::CRealizedGlassColorizationParameters& realized,
+		const D2D1_COLOR_F& color,
+		float sdrBoost,
+		bool colorSpaceIsScRGB,
+		Shared::GlassType type,
+		CAeroParams& params
+	)
+	{
+		params.blurAmount = Shared::g_blurAmount;
+		params.optimization = Shared::g_blurOptimization;
+		params.pill = reinterpreter.GetIsPill();
+		const unsigned paneSlot = reinterpreter.PaneSlot();
+		const bool shellSlot = paneSlot >= 240u && paneSlot <= 254u;
+		params.explorer = !params.pill && !shellSlot && paneSlot != 0;
+		params.square = reinterpreter.GetIsSquare();
+		params.light = reinterpreter.GetIsLight();
+		params.explorerClearPane = params.explorer ? GlassKernel::ReadExplorerPane(paneSlot) : D2D1_VECTOR_4F{};
+		params.pillWave = shellSlot ? GlassKernel::ReadPillWave(paneSlot) : D2D1_VECTOR_4F{};
+		if (colorSpaceIsScRGB)
+		{
+			params.color = Color::sRGBToscRGB(realized.color, sdrBoost);
+			// according to windows 7 implementation
+			// afterglow is always in sRGB color space
+			// even when the render target is in scRGB color space.
+			params.afterglow = realized.afterglow;
+			//params.afterglow = Color::sRGBToscRGB(realized.afterglow, 1.f);
+		}
+		else
+		{
+			params.color = realized.color;
+			params.afterglow = realized.afterglow;
+		}
+		if (type == Shared::GlassType::Blur)
+		{
+			params.color.r *= params.color.a;
+			params.color.g *= params.color.a;
+			params.color.b *= params.color.a;
+		}
+		else if (type == Shared::GlassType::Aero)
+		{
+			params.color.r *= realized.colorBalance;
+			params.color.g *= realized.colorBalance;
+			params.color.b *= realized.colorBalance;
+			params.color.a = 1.f;
+
+			params.afterglow.r *= realized.afterglowBalance;
+			params.afterglow.g *= realized.afterglowBalance;
+			params.afterglow.b *= realized.afterglowBalance;
+			params.afterglow.a = 1.f;
+
+			params.fallback = color;
+			params.fallback.r *= params.fallback.a;
+			params.fallback.g *= params.fallback.a;
+			params.fallback.b *= params.fallback.a;
+
+			params.blurBalance = realized.blurBalance;
+		}
+	}
 
 	constexpr size_t MAX_RECTANGLES_ON_STACK{ 16 };
 	dwmcore::CShapePtr GetShapeRenderingData(
@@ -152,6 +256,195 @@ namespace OpenGlass::GlassRenderer
 		return renderingShape;
 	}
 
+	// The glass of a window DWM animates, under its cached picture, at the droplet's marker before
+	// (WindowMotionHandler::ClaimPictureGlass). Drawn as the glass path in MyCDrawingContext_DrawGeometry draws it, over
+	// what the target holds there now: everything behind the window. Direct3D rendering only, as the claim.
+	HRESULT DrawGlassUnder(
+		dwmcore::CDrawingContext* drawingContext,
+		ID2D1DeviceContext* context,
+		ID3D11Texture2D* texture2D,
+		ID3D11RenderTargetView* renderTargetView,
+		ID3D11ShaderResourceView* shaderResourceView,
+		const D2D1_RECT_F& rect,
+		float glassAlpha
+	)
+	{
+		const auto reinterpreter = GlassKernel::AlphaChannelReinterpreter(glassAlpha);
+		if (!reinterpreter.GetIsValid() || !Shared::g_useD3DRendering || !GlassKernel::GetBlurExpansion())
+		{
+			return S_FALSE;
+		}
+		const auto realized = RealizeColorization(reinterpreter);
+		if (!IsTranslucent(realized))
+		{
+			return S_FALSE;
+		}
+
+		// Only the part DWM redraws now.
+		D2D1_RECT_F bounds = rect;
+		if (!RectF::IntersectUnsafe(bounds, g_drawingWorldBounds))
+		{
+			return S_FALSE;
+		}
+
+		D3D11_TEXTURE2D_DESC targetDesc{};
+		texture2D->GetDesc(&targetDesc);
+		const bool colorSpaceIsScRGB =
+			targetDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
+			targetDesc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT;
+		const float sdrBoost = drawingContext->GetSDRBoost();
+		D2D1_COLOR_F color = realized.GetEffectivescRGBBlendColor(sdrBoost);
+		if (!colorSpaceIsScRGB)
+		{
+			color = Color::scRGBTosRGB(color, sdrBoost);
+		}
+		const auto type = Shared::g_type;
+		CAeroParams params{};
+		FillGlassParams(reinterpreter, realized, color, sdrBoost, colorSpaceIsScRGB, type, params);
+
+		// Windows rounds a window's corners by 8 logical pixels, and with Fluid Glass on by its Corner radius
+		// (GlassKernel::MyCTopLevelWindow_GetRadiusFromCornerStyle), unless it is maximized or asks for square ones.
+		const float scale = Shared::GetMonitorScale((rect.left + rect.right) * 0.5f, (rect.top + rect.bottom) * 0.5f);
+		const float logicalRadius = Shared::g_fluidGlass.enabled ? Shared::g_fluidGlass.radius : 8.f;
+		const float radius = reinterpreter.GetIsMaximized() || reinterpreter.GetIsSquare() ? 0.f : logicalRadius * scale;
+		winrt::com_ptr<ID2D1Factory> factory{};
+		context->GetFactory(factory.put());
+		RETURN_HR_IF_NULL(E_UNEXPECTED, factory);
+		winrt::com_ptr<ID2D1RoundedRectangleGeometry> geometry{};
+		RETURN_IF_FAILED(factory->CreateRoundedRectangleGeometry(D2D1::RoundedRect(rect, radius, radius), geometry.put()));
+
+		auto& glassRealizer = g_currentDeviceResources->m_glassRealizer;
+		if (!std::holds_alternative<CD3DGlassRealizer>(glassRealizer))
+		{
+			glassRealizer.emplace<CD3DGlassRealizer>();
+		}
+		const D2D1_RECT_F rectangles[]{ bounds };
+		return std::get<CD3DGlassRealizer>(glassRealizer).Render(
+			drawingContext->GetD3DDevice()->GetDevice(),
+			drawingContext->GetD3DDevice()->GetImmediateContext(),
+			texture2D,
+			renderTargetView,
+			shaderResourceView,
+			geometry.get(),
+			bounds,
+			rectangles,
+			params,
+			type
+		);
+	}
+
+	// A motion marker before or after a window's picture (WindowMotionHandler). picture is the marker's whole rectangle
+	// in target pixels, even where something in front hides part of it: the window's picture with its shadow for an
+	// open, the area the droplet can reach for the others. via names the call it runs from in the probe lines: "fill"
+	// from dwmcore's fill call, "direct" from the marker itself.
+	void DrawWindowDroplet(
+		dwmcore::CDrawingContext* drawingContext,
+		dwmcore::CD2DContext* d2dContext,
+		ID2D1DeviceContext* context,
+		unsigned slot,
+		const D2D1_RECT_F& picture,
+		PCWSTR via
+	) noexcept try
+	{
+		if (
+			dwmcore::g_versionInfo.build < os::build_w10_2004 ||
+			!g_currentDeviceResources ||
+			!drawingContext ||
+			!d2dContext
+		)
+		{
+			return;
+		}
+		const unsigned role = slot & 3u;
+		const bool before = role == WindowMotionHandler::c_markerBefore;
+		const bool after = role == WindowMotionHandler::c_markerAfter;
+		WindowMotionHandler::DropletFrame frame{};
+		const bool haveFrame = (before || after) && WindowMotionHandler::GetDropletFrame(slot, picture, frame);
+		// The window's glass goes under its picture right before DWM draws it (the glass marker, or an open's marker
+		// before), also after an open's or a restore's droplet, while DWM still draws the window from its picture.
+		D2D1_RECT_F glassRect{};
+		float glassAlpha{};
+		const bool glassUnder = !after && WindowMotionHandler::GetGlassUnder(slot, picture, glassRect, glassAlpha);
+		if (!haveFrame && !glassUnder)
+		{
+			return;
+		}
+		const auto deviceTarget = drawingContext->GetDeviceTarget();
+		if (!deviceTarget)
+		{
+			return;
+		}
+		const auto renderTargetView = deviceTarget->GetRenderTargetView();
+		const auto deviceTexture = deviceTarget->GetDeviceTexture();
+		auto texture2D = deviceTexture ? deviceTexture->GetTexture2D() : nullptr;
+		winrt::com_ptr<ID3D11Texture2D> targetTexture{};
+		if (!texture2D)
+		{
+			winrt::com_ptr<ID2D1Bitmap1> targetBitmap{};
+			THROW_IF_FAILED(Util::GetTargetBitmapFromD2DContext(context, targetBitmap));
+			THROW_IF_FAILED(Util::GetTextureFromD2DBitmap(targetBitmap.get(), targetTexture));
+			texture2D = targetTexture.get();
+		}
+		if (!renderTargetView || !texture2D)
+		{
+			return;
+		}
+
+		// D2D's own batch goes to the GPU first, so the copies see everything DWM drew so far. dwmcore's draw list
+		// was already submitted by the fill call that brought us here (via "fill").
+		d2dContext->EnsureBeginDraw();
+		THROW_IF_FAILED(context->Flush());
+
+		const auto device = drawingContext->GetD3DDevice()->GetDevice();
+		const auto immediateContext = drawingContext->GetD3DDevice()->GetImmediateContext();
+		auto& realizer = g_currentDeviceResources->m_dropletRealizer;
+		const unsigned anchor = slot >> 2;
+		HRESULT hr{};
+		if (!after)
+		{
+			if (haveFrame)
+			{
+				hr = realizer.CaptureBackdrop(device, immediateContext, texture2D, anchor, picture);
+			}
+			if (glassUnder)
+			{
+				// After the copy, which keeps what is behind the window for the droplet.
+				const HRESULT glassHr = DrawGlassUnder(
+					drawingContext,
+					context,
+					texture2D,
+					renderTargetView,
+					deviceTarget->GetDeviceTexture()->GetShaderResourceView(),
+					glassRect,
+					glassAlpha
+				);
+				WindowMotionHandler::Log(
+					L"G glass under idx=%u hr=%08lX rect=%.0f,%.0f,%.0f,%.0f\n",
+					anchor, static_cast<unsigned long>(glassHr), glassRect.left, glassRect.top, glassRect.right, glassRect.bottom
+				);
+			}
+		}
+		else
+		{
+			const float scale = Shared::GetMonitorScale((frame.window.left + frame.window.right) * 0.5f, (frame.window.top + frame.window.bottom) * 0.5f);
+			hr = realizer.Draw(immediateContext, texture2D, renderTargetView, anchor, frame, g_drawingWorldBounds, scale);
+			WindowMotionHandler::Log(
+				L"D drop idx=%u kind=%d via=%ls t=%.3f hr=%08lX picture=%.0f,%.0f,%.0f,%.0f window=%.0f,%.0f,%.0f,%.0f surface=%.0f,%.0f,%.0f,%.0f anchor=%.0f,%.0f clip=%.0f,%.0f,%.0f,%.0f\n",
+				anchor, frame.kind, via, frame.t, static_cast<unsigned long>(hr), picture.left, picture.top, picture.right, picture.bottom,
+				frame.window.left, frame.window.top, frame.window.right, frame.window.bottom,
+				frame.surface.left, frame.surface.top, frame.surface.right, frame.surface.bottom, frame.anchor.x, frame.anchor.y,
+				g_drawingWorldBounds.left, g_drawingWorldBounds.top, g_drawingWorldBounds.right, g_drawingWorldBounds.bottom
+			);
+		}
+		if (FAILED(hr))
+		{
+			WindowMotionHandler::Log(L"D drop failed idx=%u slot=%u hr=%08lX\n", anchor, slot, static_cast<unsigned long>(hr));
+		}
+	}
+	catch (...)
+	{
+		LOG_CAUGHT_EXCEPTION();
+	}
 }
 
 template <typename T>
@@ -383,6 +676,93 @@ HRESULT GlassRenderer::MyCDrawingContext_DrawGeometry(
 		{
 			return S_OK;
 		}
+		if (unsigned motionSlot{}; GlassKernel::IsMotionMarker(color.a, motionSlot))
+		{
+			if ((motionSlot & 3u) == WindowMotionHandler::c_markerSurface)
+			{
+				// Inside the transforms, right after the window's picture: only where DWM drew it on this frame.
+				WindowMotionHandler::NoteSurface(motionSlot, shapeWorldBounds);
+				return S_OK;
+			}
+			// The droplet is drawn from dwmcore's own fill call, the way the glass is. That call first submits
+			// dwmcore's draw list (CD2DContext::FlushDrawList), which at the second marker still holds the window's
+			// picture. Drawn straight from here, before that submit, the picture landed on top of the droplet.
+			// The brush is clear and never reaches D2D: the fill hook takes the call and fills nothing.
+			bool drawn{ false };
+			const D2D1_COLOR_F clear{ 0.f, 0.f, 0.f, 0.f };
+			auto& motionBrush = g_currentDeviceResources->m_brush;
+			if (!motionBrush)
+			{
+				LOG_IF_FAILED(context->CreateSolidColorBrush(clear, motionBrush.put()));
+			}
+			else
+			{
+				motionBrush->SetColor(clear);
+			}
+			if (motionBrush)
+			{
+				if (!g_ID2D1DeviceContext_FillGeometry_Org)
+				{
+					g_ID2D1DeviceContext_FillGeometry_Org_Address = reinterpret_cast<decltype(g_ID2D1DeviceContext_FillGeometry_Org_Address)>(&HookHelper::get_vftable_from(context)[0x17]);
+					g_ID2D1DeviceContext_FillGeometry_Hook.AttachOnce(g_ID2D1DeviceContext_FillGeometry_Org_Address, &g_ID2D1DeviceContext_FillGeometry_Org);
+				}
+				g_pendingMotion = { true, motionSlot, shapeWorldBounds, d2dContext };
+				LOG_IF_FAILED(drawingContext->FillShapeWithBrush(renderingShape.get(), motionBrush.get()));
+				drawn = !std::exchange(g_pendingMotion.pending, false);
+			}
+			if (!drawn)
+			{
+				// dwmcore did not reach the fill hook. Draw here instead, as before.
+				DrawWindowDroplet(drawingContext, d2dContext, context, motionSlot, shapeWorldBounds, L"direct");
+			}
+			return S_OK;
+		}
+
+		const auto expansion = GlassKernel::GetBlurExpansion();
+		g_currentDeviceResources->m_dropletRealizer.TrimIdleCopies();
+		const auto glassCoverageSet = occlusionContext ?
+			CArrayBasedGlassCoverageSet::GetOrCreate(occlusionContext->GetArrayBasedCoverageSet()) :
+			nullptr;
+		const float glassAlpha = color.a;
+		const auto reinterpreter = GlassKernel::AlphaChannelReinterpreter(glassAlpha);
+		// The cached picture DWM draws a window from while it animates it. Its glass has no backdrop there: drawn, it
+		// is a flat colour over nothing. It may come without a coverage set, or with the picture's own.
+		const bool inPicture = GlassIntegrity::IsDrawingCachedPicture();
+		if (
+			reinterpreter.GetIsValid() &&
+			expansion &&
+			(!glassCoverageSet || inPicture) &&
+			Shared::g_useD3DRendering &&
+			!reinterpreter.GetIsPill() &&
+			IsTranslucent(RealizeColorization(reinterpreter))
+		)
+		{
+			D2D1_SIZE_U targetSize{};
+			bool compatible = true;
+			if (dwmcore::g_versionInfo.build >= os::build_w10_2004)
+			{
+				if (const auto deviceTarget = drawingContext->GetDeviceTarget())
+				{
+					if (const auto deviceTexture = deviceTarget->GetDeviceTexture())
+					{
+						if (const auto tex2D = deviceTexture->GetTexture2D())
+						{
+							D3D11_TEXTURE2D_DESC targetDesc{};
+							tex2D->GetDesc(&targetDesc);
+							targetSize = { targetDesc.Width, targetDesc.Height };
+							compatible = targetDesc.SampleDesc.Count == 1 && CWindowDropletRealizer::IsSupportedFormat(targetDesc.Format);
+						}
+					}
+				}
+			}
+			if (compatible && WindowMotionHandler::ClaimPictureGlass(shapeWorldBounds, glassAlpha, inPicture, targetSize))
+			{
+				// The glass of a window that has a droplet now goes under its picture instead (DrawGlassUnder), so the
+				// picture gets none, not even the flat colour. Before D2D starts drawing, as nothing is drawn.
+				g_renderFlag.reset();
+				return S_OK;
+			}
+		}
 
 		d2dContext->EnsureBeginDraw();
 		bool colorSpaceIsScRGB = false;
@@ -400,96 +780,31 @@ HRESULT GlassRenderer::MyCDrawingContext_DrawGeometry(
 			{
 				colorSpaceIsScRGB = true;
 			}
+			if (glassCoverageSet && !inPicture && colorSpaceIsScRGB)
+			{
+				CustomThemeAtlasLoader::NoteUnsupportedMotionTarget();
+			}
 			g_renderTargetIgnoresAlpha = pixelFormat.alphaMode == D2D1_ALPHA_MODE_IGNORE;
 		}
 		
-		const auto expansion = GlassKernel::GetBlurExpansion();
-		const auto glassCoverageSet = CArrayBasedGlassCoverageSet::GetOrCreate(occlusionContext->GetArrayBasedCoverageSet());
-		const auto reinterpreter = GlassKernel::AlphaChannelReinterpreter(color.a);
-
 		// try render glass
 		if (reinterpreter.GetIsValid())
 		{
-			const auto active = reinterpreter.GetIsActive();
-			const auto maximized = reinterpreter.GetIsMaximized();
 			g_renderFlag.set(RenderFlag_Material, true);
 			g_materialContext.opacity = Shared::g_materialIntensity;
 
-			const auto realizedGlassColorizationParameters = GlassKernel::RealizeWindowColorization(
-				GlassKernel::GetBaseColor(Shared::IsTransparencyDisabled(), maximized),
-				GlassKernel::GetSourceColor(active, reinterpreter.GetIsLight(), reinterpreter.UsesClearLightMaterial()),
-				GlassKernel::GetColorizationOpacity(active, maximized),
-				Shared::IsTransparencyDisabled(),
-				false,
-				reinterpreter.GetIsLight(),
-				reinterpreter.UsesClearLightMaterial()
-			);
+			const auto realizedGlassColorizationParameters = RealizeColorization(reinterpreter);
 			color = realizedGlassColorizationParameters.GetEffectivescRGBBlendColor(sdrBoost);
 			if (!colorSpaceIsScRGB)
 			{
 				color = Color::scRGBTosRGB(color, sdrBoost);
 			}
 
-			if (
-				!(
-					Shared::IsTransparencyDisabled() ||
-					Shared::IsGlassFullyOpaque(
-						realizedGlassColorizationParameters.color.a,
-						realizedGlassColorizationParameters.blurBalance,
-						realizedGlassColorizationParameters.afterglowBalance
-					)
-				) &&
-				expansion &&
-				glassCoverageSet
-			)
+			const bool translucent = IsTranslucent(realizedGlassColorizationParameters);
+			if (translucent && expansion && glassCoverageSet)
 			{
 				g_type = Shared::g_type;
-				g_params.blurAmount = Shared::g_blurAmount;
-				g_params.optimization = Shared::g_blurOptimization;
-				g_params.explorer = reinterpreter.PaneSlot() != 0;
-				g_params.pill = reinterpreter.GetIsPill();
-				g_params.square = reinterpreter.GetIsSquare();
-				g_params.light = reinterpreter.GetIsLight();
-				g_params.explorerClearPane = GlassKernel::ReadExplorerPane(reinterpreter.PaneSlot());
-				if (colorSpaceIsScRGB)
-				{
-					g_params.color = Color::sRGBToscRGB(realizedGlassColorizationParameters.color, sdrBoost);
-					// according to windows 7 implementation
-					// afterglow is always in sRGB color space
-					// even when the render target is in scRGB color space.
-					g_params.afterglow = realizedGlassColorizationParameters.afterglow;
-					//g_params.afterglow = Color::sRGBToscRGB(realizedGlassColorizationParameters.afterglow, 1.f);
-				}
-				else
-				{
-					g_params.color = realizedGlassColorizationParameters.color;
-					g_params.afterglow = realizedGlassColorizationParameters.afterglow;
-				}
-				if (g_type == Shared::GlassType::Blur)
-				{
-					g_params.color.r *= g_params.color.a;
-					g_params.color.g *= g_params.color.a;
-					g_params.color.b *= g_params.color.a;
-				}
-				else if (g_type == Shared::GlassType::Aero)
-				{
-					g_params.color.r *= realizedGlassColorizationParameters.colorBalance;
-					g_params.color.g *= realizedGlassColorizationParameters.colorBalance;
-					g_params.color.b *= realizedGlassColorizationParameters.colorBalance;
-					g_params.color.a = 1.f;
-
-					g_params.afterglow.r *= realizedGlassColorizationParameters.afterglowBalance;
-					g_params.afterglow.g *= realizedGlassColorizationParameters.afterglowBalance;
-					g_params.afterglow.b *= realizedGlassColorizationParameters.afterglowBalance;
-					g_params.afterglow.a = 1.f;
-
-					g_params.fallback = color;
-					g_params.fallback.r *= g_params.fallback.a;
-					g_params.fallback.g *= g_params.fallback.a;
-					g_params.fallback.b *= g_params.fallback.a;
-
-					g_params.blurBalance = realizedGlassColorizationParameters.blurBalance;
-				}
+				FillGlassParams(reinterpreter, realizedGlassColorizationParameters, color, sdrBoost, colorSpaceIsScRGB, g_type, g_params);
 
 				if (
 					std::holds_alternative<std::monostate>(g_currentDeviceResources->m_glassRealizer) ||
@@ -563,6 +878,14 @@ void GlassRenderer::MyID2D1DeviceContext_FillGeometry(
 )
 {
 	const auto fillGeometryScope = wil::scope_exit([] { g_renderFlag.reset(); });
+	if (g_pendingMotion.pending)
+	{
+		// A motion marker (the marker branch in MyCDrawingContext_DrawGeometry). dwmcore submitted its draw list
+		// just before this call. Nothing is filled.
+		g_pendingMotion.pending = false;
+		DrawWindowDroplet(g_drawingContextNoRef, g_pendingMotion.d2dContext, This, g_pendingMotion.slot, g_pendingMotion.picture, L"fill");
+		return;
+	}
 	if (
 		!g_currentDeviceResources ||
 		opacityBrush

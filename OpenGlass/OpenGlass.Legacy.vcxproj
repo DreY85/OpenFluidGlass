@@ -63,6 +63,8 @@
     <ClInclude Include="Architecture\Legacy\ReflectionRealizer.hpp" />
     <ClInclude Include="Architecture\Legacy\uDwmProjection.hpp" />
     <ClInclude Include="Architecture\Legacy\uDwmProjection.Offsets.hpp" />
+    <ClInclude Include="Architecture\Legacy\WindowDropletRealizer.hpp" />
+    <ClInclude Include="Architecture\Legacy\WindowMotionHandler.hpp" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Architecture\Legacy\AccentOverrider.cpp" />
@@ -80,6 +82,8 @@
     <ClCompile Include="Architecture\Legacy\GlassReflectionBrush.cpp" />
     <ClCompile Include="Architecture\Legacy\GlassReflectionHandler.cpp" />
     <ClCompile Include="Architecture\Legacy\GlassRenderer.cpp" />
+    <ClCompile Include="Architecture\Legacy\WindowDropletRealizer.cpp" />
+    <ClCompile Include="Architecture\Legacy\WindowMotionHandler.cpp" />
     <ClCompile Include="Architecture\Legacy\OpenGlass.cpp" />
     <ClCompile Include="Architecture\Legacy\ReflectionRealizer.cpp" />
   </ItemGroup>

@@ -2,6 +2,7 @@
 #include "MsstyleInternals.hpp"
 #include "GlassKernel.hpp"
 #include "ExplorerPaneRect.hpp"
+#include "PillWave.hpp"
 #include <atomic>
 #include "uDwmProjection.hpp"
 #include "Shared.hpp"
@@ -476,7 +477,38 @@ namespace
 	// The material brush carries a small window token. No accessibility calls on the render path.
 	// Bit 15 of the marker would push the encoded alpha above 1.0, and bit 14 marks square glass, so slots take bits 6 to 13.
 	std::atomic<HWND> s_paneWindows[256]{};
+	std::atomic<HWND> s_pillWindows[16]{};
 	SRWLOCK s_paneLock = SRWLOCK_INIT;
+}
+unsigned GlassKernel::PillSlot(const uDWM::CWindowData* data)
+{
+	if (!data) return 0;
+	const HWND window = data->GetHwnd();
+	if (!window) return 0;
+	AcquireSRWLockExclusive(&s_paneLock);
+	auto unlock = wil::scope_exit([] { ReleaseSRWLockExclusive(&s_paneLock); });
+	unsigned freeSlot = 0;
+	// Reserve slots 240..254 in PaneSlot() for taskbar pills and StartGlass (15 slots).
+	for (unsigned i = 1; i < ARRAYSIZE(s_pillWindows); ++i)
+	{
+		const HWND old = s_pillWindows[i].load(std::memory_order_relaxed);
+		if (old == window) return 239u + i;
+		if (!old) { if (!freeSlot) freeSlot = i; break; }
+		if (!freeSlot && !IsWindow(old)) freeSlot = i;
+	}
+	if (freeSlot) s_pillWindows[freeSlot].store(window);
+	return freeSlot ? (239u + freeSlot) : 0u;
+}
+D2D1_VECTOR_4F GlassKernel::ReadPillWave(unsigned slot)
+{
+	if (slot < 240u || slot >= 240u + ARRAYSIZE(s_pillWindows) - 1u) return {};
+	const auto window = s_pillWindows[slot - 239u].load();
+	if (!window) return {};
+	const auto packed = static_cast<std::uint64_t>(reinterpret_cast<ULONG_PTR>(GetPropW(window, PillWave::Property)));
+	if (!packed) return {};
+	const auto s = PillWave::Unpack(packed);
+	if (s.kind == PillWave::None) return {};
+	return { static_cast<float>(s.kind), s.phase, s.anchorX, s.topPad };
 }
 unsigned GlassKernel::ExplorerPaneSlot(const uDWM::CWindowData* data)
 {
@@ -490,7 +522,7 @@ unsigned GlassKernel::ExplorerPaneSlot(const uDWM::CWindowData* data)
 	AcquireSRWLockExclusive(&s_paneLock);
 	auto unlock = wil::scope_exit([] { ReleaseSRWLockExclusive(&s_paneLock); });
 	unsigned freeSlot = 0;
-	for (unsigned i = 1; i < ARRAYSIZE(s_paneWindows) - 1; ++i)
+	for (unsigned i = 1; i < 240u; ++i)
 	{
 		const HWND old = s_paneWindows[i].load(std::memory_order_relaxed);
 		if (old == window) return i;
@@ -502,7 +534,7 @@ unsigned GlassKernel::ExplorerPaneSlot(const uDWM::CWindowData* data)
 }
 D2D1_VECTOR_4F GlassKernel::ReadExplorerPane(unsigned slot)
 {
-	if (!slot || slot >= ARRAYSIZE(s_paneWindows) - 1 || !Shared::g_fluidGlass.explorerClearPane || !Shared::g_fluidGlass.shadowLift) return {};
+	if (!slot || slot >= 240u || !Shared::g_fluidGlass.explorerClearPane || !Shared::g_fluidGlass.shadowLift) return {};
 	const auto window = s_paneWindows[slot].load();
 	if (!window) return {};
 	const auto packed = static_cast<std::uint32_t>(reinterpret_cast<ULONG_PTR>(GetPropW(window, ExplorerPane::Property)));

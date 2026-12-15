@@ -14,6 +14,24 @@ namespace OpenGlass::GlassKernel
 	inline std::optional<bool> g_redirectFirstCreateRectRgnCall{};
 	inline wil::unique_hrgn g_combinedRgn{};
 
+	// Window motion anchor (WindowMotionHandler). It has its own pattern, 0x3F00ss03 with the slot in bits 8-15, so no
+	// glass path takes it for a frame marker. The value stays near 0.5: the brush is never opaque and never occludes.
+	inline float MotionMarkerToFloat(unsigned slot) noexcept
+	{
+		const DWORD value = 0x3F000003u | ((slot & 255u) << 8);
+		return *reinterpret_cast<float const*>(&value);
+	}
+	inline bool IsMotionMarker(float alpha, unsigned& slot) noexcept
+	{
+		const DWORD value = *reinterpret_cast<DWORD const*>(&alpha);
+		if ((value & 0xFFFF00FFu) != 0x3F000003u)
+		{
+			return false;
+		}
+		slot = (value >> 8) & 255u;
+		return true;
+	}
+
 	class AlphaChannelReinterpreter
 	{
 		std::bitset<16> m_flag{};
@@ -124,9 +142,11 @@ namespace OpenGlass::GlassKernel
 	float GetColorizationOpacity(bool active, bool maximized);
 	D2D1_COLOR_F GetBaseColor(bool opaque, bool maximized);
 	unsigned ExplorerPaneSlot(const uDWM::CWindowData* data);
+	unsigned PillSlot(const uDWM::CWindowData* data);
 	// True when Fluid Glass is on and Windows draws the window without rounded corners.
 	bool HasSquareCorners(uDWM::CTopLevelWindow* window);
 	D2D1_VECTOR_4F ReadExplorerPane(unsigned slot);
+	D2D1_VECTOR_4F ReadPillWave(unsigned slot);
 	bool IsLightWindow(const uDWM::CWindowData* data);
 	bool IsClearLightWindow(const uDWM::CWindowData* data);
 	float GetLightLift(bool light, bool clear);

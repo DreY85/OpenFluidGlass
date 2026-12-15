@@ -16,6 +16,8 @@
   </ItemGroup>
   <ItemGroup>
 	<ClInclude Include="$(MSBuildThisFileDirectory)ApplicationPaths.hpp" />
+	<ClInclude Include="$(MSBuildThisFileDirectory)WindowsBuild.hpp" />
+	<ClInclude Include="$(MSBuildThisFileDirectory)MotionSettings.hpp" />
 	<ClInclude Include="$(MSBuildThisFileDirectory)SystemSettings.hpp" />
 	<ClInclude Include="$(MSBuildThisFileDirectory)ShellColorRefresh.hpp" />
 	<ClInclude Include="$(MSBuildThisFileDirectory)DesktopWallpaper.hpp" />

@@ -1,0 +1,611 @@
+"""Run from an x64 Visual Studio developer shell. No installed components required.
+
+Compile the production matching, snapshot and cue methods with synthetic inputs.
+Source boundaries are intentional. A renamed method must fail this check, never
+silently test an old copy. The harness does not interact with the live desktop.
+"""
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def section(path, start, end):
+    text = (ROOT / path).read_text(encoding="utf-8-sig")
+    pos = text.index(start)
+    return text[pos:text.index(end, pos)]
+
+
+HANDLER = "OpenGlass/Architecture/Legacy/WindowMotionHandler.cpp"
+CUES = "OpenGlassTaskbar/appmotion.h"
+LENS = "OpenGlassTaskbar/startlens.h"
+TEMPLATE = r"""
+#define NOMINMAX
+#include <windows.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <map>
+#include <set>
+#include <cstdio>
+#include <cstdint>
+#include <cassert>
+struct D2D1_RECT_F {float left,top,right,bottom;};
+struct D2D1_SIZE_U {unsigned width,height;};
+#include <vector>
+#include <chrono>
+#include "MotionSettings.hpp"
+#include "startshare.h"
+namespace Shared {
+/* TIMING */
+}
+namespace WindowMotionHandler {
+void Log(PCWSTR, ...) {}
+LONGLONG QpcNow() {return 10000;}
+LONGLONG QpcFrequency() {return 1000;}
+namespace CustomThemeAtlasLoader {bool MotionDiagnosticsEnabled(){return false;}}
+/* RECORDS */
+/* CLAIM */
+}
+int folds{}, seams{};
+int clockMs = 1000;
+namespace MotionCue {
+enum Kind {Fold, Seam};
+void Send(Kind k, LONG x) {(k==Fold ? folds : seams)++;printf("cue at %d: %s x=%ld\n",clockMs,k==Fold?"Fold":"Seam",x);}
+}
+struct Sim {
+    DWORD eventTime = 0, dropletMs = 400;
+    bool cueOnly = true;
+    std::map<HWND,ULONGLONG> recentMinimize, recentSeam, recentRestore;
+    std::map<HWND,LONG> buttonX;
+    std::set<HWND> shown, minimized, published;
+    /* PENDING */
+    DWORD GetTickCount(){return clockMs;}
+    ULONGLONG GetTickCount64(){return clockMs;}
+    bool IsAppWindow(HWND,bool,bool){return true;}
+    bool IsWindow(HWND){return true;}
+    bool IsWindowVisible(HWND){return true;}
+    bool IsIconic(HWND){return false;}
+    bool IsCloaked(HWND){return false;}
+    bool SystemParametersInfoW(UINT, UINT, ANIMATIONINFO* a, UINT){a->iMinAnimate=1;return true;}
+    int CueTimerProc = 0;
+    UINT_PTR SetTimer(HWND,UINT_PTR,UINT delay,int){printf("timer due %u\n",clockMs+delay);return 1;}
+    void ForgetButton(HWND){}
+    void PublishButton(HWND,LONG){}
+    void NoteCue(...){}
+    int ButtonX(HWND,LONG& x,bool){x=512;return 1;}
+    void KillTimer(HWND,UINT_PTR) {}
+    /* CANCEL */
+    /* TIMER */
+    /* EVENTS */
+};
+namespace GlassMotion {
+DWORD randomMode=1, favorites=0;
+LSTATUS RegGetValueW(HKEY root,PCWSTR path,PCWSTR key,DWORD,LPDWORD,DWORD* value,DWORD* size){
+    assert(!wcscmp(path,L"Software\\Microsoft\\Windows\\DWM") && *size==sizeof(DWORD));
+    if(!wcscmp(key,L"FluidGlassMotionStyle")) *value=12;
+    else if(!wcscmp(key,L"FluidGlassMotionRandom")) *value=root==HKEY_CURRENT_USER?randomMode:0;
+    else if(!wcscmp(key,L"FluidGlassMotionFavorites")) *value=favorites;
+    else return ERROR_FILE_NOT_FOUND;
+    return ERROR_SUCCESS;
+}
+/* LAYERS */
+}
+
+// Only the close handshake is exercised. No real XAML tree or shell process.
+struct FakeCommit {
+    enum class StatusCode {Started, Completed, Error};
+    bool active{};
+    StatusCode status{StatusCode::Started};
+    FakeCommit(std::nullptr_t=nullptr){}
+    explicit FakeCommit(bool start):active(start){}
+    explicit operator bool() const {return active;}
+    StatusCode Status() const {return status;}
+};
+struct FakeVisual {
+    bool* shown{};
+    FakeVisual(bool* value=nullptr):shown(value){}
+    explicit operator bool() const {return shown!=nullptr;}
+    bool IsVisible() const {return *shown;}
+    void IsVisible(bool value) const {*shown=value;}
+    FakeVisual XamlRoot() const {return *this;}
+    FakeVisual Content() const {return *this;}
+    FakeVisual Compositor() const {return *this;}
+    FakeCommit RequestCommitAsync() const {return FakeCommit(true);}
+};
+struct Tap {
+    StartShare share{};
+    StartShare* m_share=&share;
+    HANDLE m_moved{};
+    LONG m_closeToken{};
+    bool shown=true;
+    FakeVisual m_outline{&shown}, m_closeRoot;
+    FakeCommit m_closeCommit;
+    /* CLOSE_HANDOFF */
+};
+void testCommit(){
+    Tap tap;
+    tap.SyncCloseCommit(1);
+    assert(!tap.shown && !tap.share.closeAck);
+    tap.m_closeCommit.status=FakeCommit::StatusCode::Completed;
+    tap.SyncCloseCommit(2); // a new gesture supersedes the completed request
+    assert(!tap.shown && !tap.share.closeAck);
+    tap.m_closeCommit.status=FakeCommit::StatusCode::Completed;
+    tap.SyncCloseCommit(2);
+    assert(tap.share.closeAck==2 && !(tap.share.sequence&1));
+    tap.EndCloseCommit();
+    assert(tap.shown && !tap.share.closeAck);
+    tap.SyncCloseCommit(3);
+    tap.m_closeCommit.status=FakeCommit::StatusCode::Error;
+    tap.SyncCloseCommit(3);
+    assert(!tap.share.closeAck);
+    tap.EndCloseCommit();
+    assert(tap.shown);
+    tap.shown=false;
+    tap.SyncCloseCommit(4);
+    tap.EndCloseCommit();
+    assert(!tap.shown);
+    printf("Start: delayed, superseded and failed commits, native visibility restoration passed\n");
+}
+
+/* PRESS */
+struct Snapshot {
+    RECT m_keptRect{};
+    float m_keptScale=1.f;
+    ULONGLONG m_keptAt{};
+    std::vector<UINT32> m_keptPixels;
+    ULONGLONG GetTickCount64() const { return clockMs; }
+    /* KEPT */
+    /* INVALIDATE */
+    struct Clock {
+        using time_point=std::chrono::steady_clock::time_point;
+        static time_point now(){return time_point{std::chrono::milliseconds(clockMs)};}
+    };
+    Clock::time_point m_begin{};
+    enum class Mode {Idle, Opening, Closing};
+    Mode m_mode{Mode::Idle};
+    bool m_waitForHide{}, m_previewVisible{}, flat{}, m_finishing{}, m_overlay{}, m_chain{}, visible{};
+    bool m_preparing{}, m_slideStarted{}, m_glassOnly{}, m_frosted{};
+    bool UseFrostedSurface(){m_frosted=true;return failStep!=7;}
+    /* FROST */
+    int m_finishFrames{}, failStep{}, captures{}, uploads{}, intros{}, fades{};
+    DWORD selected{4}, m_sequence{}, m_style{};
+    bool m_hasStyle{};
+    GlassMotion::Layer m_layer{};
+    bool m_introGlass{};
+    Clock::time_point m_revealAt{};
+    static constexpr float kOpenDurationMs=360.f;
+    float m_scale{}, m_fromPhase{}, m_curPhase{}, m_durationMs{}, m_anchorX{};
+    static constexpr float kCloseDurationMs=340.f;
+    RECT m_rest{}, m_bounds{};
+    bool EnsureDevice(HINSTANCE){return failStep!=1;}
+    void Stop(){m_mode=Mode::Idle;visible=false;m_frosted=false;}
+    bool CaptureRect(RECT,float,std::vector<UINT32>& data){
+        ++captures;
+        if(failStep==2) return false;
+        data.push_back(1);
+        return true;
+    }
+    RECT ComputeBounds(RECT r,float){return r;}
+    bool EnsureSurface(HINSTANCE,RECT,int,int){return failStep!=3;}
+    void DestroyAll(){Stop();}
+    bool UploadIntroGlass(int,int){++intros;return failStep!=4;}
+    bool FadeIntro(float opacity){++fades;return opacity>=0.f && opacity<=1.f;}
+    bool UploadPixels(const std::vector<UINT32>& data,int,int){++uploads;return !data.empty() && failStep!=4;}
+    bool DrawPhase(float,bool isFlat){flat=isFlat;return failStep!=5;}
+    void ResetDevice(){Stop();}
+    bool ShowOverlay(){visible=failStep!=6; return visible;}
+    template <typename Fn>
+    /* BEGIN_CLOSE */
+    /* BEGIN_OPEN */
+    template <typename Fn>
+    /* TICK */
+};
+int main(){
+    testCommit();
+    using namespace WindowMotionHandler;
+    using namespace OpenGlass::MotionSettings;
+    for (DWORD i=0; i<StyleCount; ++i) assert(Style(i)==i);
+    assert(Style(StyleCount)==0 && Style(MAXDWORD)==0);
+    for (int legacy : {0,1}) for (int native : {-1,0,1}) {
+        auto read=[=](const wchar_t* name,DWORD fallback) -> DWORD {
+            if (!wcscmp(name,L"FluidGlassAppMotion")) return legacy;
+            if (!wcscmp(name,L"FluidGlassWindowDroplet") && native!=-1) return native;
+            return fallback;
+        };
+        assert(AppWindows(read)==bool(NativeBuild() && native!=-1 ? native : legacy));
+    }
+    using G=GlassMotion::Layer;
+    const G layers[]{G::Fold,G::PrismFold,G::CrackedFold,G::BirefringentFold,G::SoapFold,G::OrigamiFold,G::DiamondFold,
+        G::TidalFold,G::SilkFold,G::FrostFold,G::AmberFold,G::OpalFold,G::GyroFold,G::PearlFold,G::GoldFold};
+    static_assert(std::size(layers)==StyleCount);
+    Snapshot snap;
+    const RECT rest{100,200,600,900}, other{101,200,601,900};
+    for (DWORD id=0;id<StyleCount;++id){
+        for (int scenario=0;scenario<5;++scenario){
+            Snapshot menu;
+            menu.selected=id;
+            menu.m_keptRect=scenario==3?other:rest;
+            menu.m_keptScale=scenario==4?1.5f:1.f;
+            menu.m_keptAt=clockMs;
+            if (scenario!=0) menu.m_keptPixels.push_back(1);
+            if (scenario==2) clockMs+=15001;
+            assert(menu.BeginOpen(nullptr,rest,225,1.f));
+            assert(menu.m_layer==layers[id] && menu.captures==0);
+            assert(menu.m_durationMs==360.f && menu.m_fromPhase==(id==4?0.68f:0.98f));
+            assert(menu.intros==(scenario!=1) && menu.uploads==(scenario==1));
+            menu.selected=(id+1)%StyleCount;
+            int reveals=0;
+            auto reveal=[&](){++reveals;};
+            menu.m_begin-=std::chrono::milliseconds(400);
+            assert(menu.Tick(reveal,false) && reveals==1 && menu.m_layer==layers[id]);
+            assert(menu.Tick(reveal,false));
+            menu.m_revealAt-=std::chrono::milliseconds(100);
+            assert(!menu.Tick(reveal,false) && reveals==1);
+            menu.selected=id;
+            int hide=0;
+            assert(menu.BeginClose(nullptr,rest,225,1.f,1.f,[&](){++hide;}));
+            assert(menu.m_layer==layers[id] && hide==1);
+            assert(menu.m_waitForHide && menu.flat && menu.m_curPhase==0.f && !menu.visible);
+            menu.m_begin-=std::chrono::milliseconds(16);
+            assert(menu.Tick(reveal,false) && menu.m_waitForHide && menu.flat && !menu.visible);
+            const int uploads=menu.uploads;
+            assert(menu.Tick(reveal,true) && !menu.m_waitForHide && menu.flat && menu.visible);
+            assert(menu.uploads==uploads);
+            menu.m_begin-=std::chrono::milliseconds(30);
+            assert(menu.Tick(reveal,false) && !menu.flat && menu.m_curPhase>0.f && menu.m_curPhase<0.4f);
+            menu.m_begin-=std::chrono::milliseconds(340);
+            assert(!menu.Tick(reveal,false) && menu.m_mode==Snapshot::Mode::Idle && reveals==1);
+            clockMs=1000;
+        }
+        Snapshot reverse;
+        reverse.selected=id;
+        assert(reverse.BeginOpen(nullptr,rest,225,1.f));
+        reverse.m_overlay=reverse.m_chain=true;
+        reverse.selected=(id+1)%StyleCount;
+        assert(reverse.BeginClose(nullptr,rest,225,1.f,1.f,[](){}));
+        assert(reverse.captures==0 && reverse.m_layer==layers[id]);
+        assert(!reverse.m_waitForHide && reverse.m_curPhase==reverse.m_fromPhase);
+        reverse.m_begin-=std::chrono::milliseconds(15);
+        assert(reverse.Tick([](){assert(false);},false) && reverse.m_curPhase>reverse.m_fromPhase);
+    }
+    printf("Start: 15 styles x 5 snapshot states and 15 reversals passed\n");
+    auto settings=[](DWORD random,DWORD mask){
+        return Selection([=](PCWSTR name,DWORD fallback) -> DWORD {
+            if(!wcscmp(name,L"FluidGlassMotionRandom")) return random;
+            if(!wcscmp(name,L"FluidGlassMotionFavorites")) return mask;
+            if(!wcscmp(name,L"FluidGlassMotionStyle")) return 12u;
+            return fallback;
+        });
+    };
+    const DWORD all=settings(1,0);
+    assert((all>>8)==AllStyles && settings(1,1u<<30)==all);
+    assert(settings(0,AllStyles)==12 && Pick(settings(1,4),7,2)==2);
+    PairHistory history;
+    DWORD last=StyleCount, seen=0;
+    for(DWORD n=1;n<=512;++n){
+        const DWORD id=history.Resolve(n,all,true,1000*n,n);
+        assert(id<StyleCount && id!=last);
+        assert(history.Resolve(n,all,true,1000*n+30,n+1)==id);
+        assert(history.Resolve(n,all,false,1000*n+400,n+2)==id);
+        last=id;
+        seen|=1u<<id;
+    }
+    assert(seen==AllStyles);
+    puts("Random: fixed, single, invalid, empty and 512 window pairs passed");
+    enum class Gesture {Open,Close,Minimize,Restore};
+    assert(GlassMotion::ReadSelection()==all);
+    Snapshot emptyPool;
+    emptyPool.selected=GlassMotion::ReadSelection();
+    last=StyleCount;
+    seen=0;
+    for(DWORD n=1;n<=256;++n){
+        assert(emptyPool.BeginOpen(nullptr,rest,225,1.f));
+        const auto id=emptyPool.m_style;
+        assert(id!=last && id<StyleCount);
+        seen|=1u<<id;
+        last=id;
+        emptyPool.Stop();
+        assert(emptyPool.BeginClose(nullptr,rest,225,1.f,1.f,[](){}));
+        assert(emptyPool.m_style==id);
+        emptyPool.Stop();
+        HWND wnd=reinterpret_cast<HWND>(static_cast<ULONG_PTR>(n));
+        auto open=GlassMotion::ChooseStyle(wnd,Gesture::Open);
+        auto fold=GlassMotion::ChooseStyle(wnd,Gesture::Minimize);
+        assert(GlassMotion::ChooseStyle(wnd,Gesture::Restore)==fold);
+        assert(GlassMotion::ChooseStyle(wnd,Gesture::Close)==open);
+    }
+    assert(seen==AllStyles);
+    GlassMotion::randomMode=0;
+    assert(GlassMotion::ReadSelection()==12);
+    GlassMotion::randomMode=1;
+    GlassMotion::favorites=(1u<<8)|(1u<<11)|(1u<<14);
+    puts("Random: 256 Start cycles, all 15 styles, nested minimize/restore and close passed");
+    Snapshot randomStart;
+    randomStart.selected = GlassMotion::ReadSelection();
+    std::set<G> used;
+    last=StyleCount;
+    for(int n=0;n<64;++n){
+        assert(randomStart.BeginOpen(nullptr,rest,225,1.f));
+        assert(randomStart.m_style!=last);
+        last=randomStart.m_style;
+        const G first=randomStart.m_layer;
+        assert(first==G::SilkFold || first==G::OpalFold || first==G::GoldFold);
+        used.insert(first);
+        randomStart.Stop();
+        assert(randomStart.BeginClose(nullptr,rest,225,1.f,1.f,[](){}));
+        assert(randomStart.m_layer==first);
+        clockMs+=1000;
+    }
+    assert(used.size()==3);
+    printf("Start: 64 random favorite pairs passed\n");
+    clockMs=1000;
+    for(int fail : {1,3,4,5,6}){
+        Snapshot menu;
+        menu.failStep=fail;
+        assert(!menu.BeginOpen(nullptr,rest,225,1.f));
+        assert(!menu.visible && menu.m_mode==Snapshot::Mode::Idle);
+    }
+    snap.m_keptPixels.push_back(1);
+    snap.m_keptRect=rest;
+    snap.m_keptAt=clockMs;
+    assert(snap.HasKept(rest,1.f));
+    assert(!snap.HasKept(other,1.f) && !snap.HasKept(rest,1.25f));
+    clockMs+=15001;
+    assert(!snap.HasKept(rest,1.f));
+    clockMs=1000;
+    snap.InvalidateSnapshot();
+    assert(!snap.HasKept(rest,1.f));
+    for(int fail=0;fail<=6;++fail){
+        Snapshot close;
+        close.failStep=fail;
+        int hide=0;
+        bool started=close.BeginClose(nullptr,rest,225,1.f,1.f,[&](){assert(!close.visible);++hide;});
+        assert(started==(fail==0 || fail==6) && hide==int(started));
+        if(started){
+            assert(close.Tick([](){assert(false);},true)==(fail==0));
+            assert(close.visible==(fail==0));
+        }
+        assert(!close.HasKept(rest,1.f));
+    }
+    snap.m_keptPixels.push_back(1);
+    snap.m_keptAt=clockMs;
+    assert(snap.BeginClose(nullptr,rest,225,1.f,1.f,[](){}));
+    assert(snap.captures==0);
+    snap.m_begin-=std::chrono::milliseconds(341);
+    assert(!snap.Tick([](){assert(false);},false) && !snap.visible && snap.m_mode==Snapshot::Mode::Idle);
+    assert(StartDismissed(true,false,false,false,false));
+    assert(!StartDismissed(true,true,true,false,false));
+    assert(StartDismissed(false,false,true,true,false));
+    assert(!StartDismissed(false,false,true,true,true));
+    assert(!StartDismissed(false,false,false,true,false));
+    for(auto color : {0xff000000u,0xff0000ffu,0xff00ff00u,0xffff0000u,0xffddaa77u,0xffffffffu}){
+        std::vector<UINT32> src(387*491,color);
+        UINT32 dst[Snapshot::FrostSize*Snapshot::FrostSize];
+        Snapshot::FrostColors(src.data(),387,491,dst);
+        for(auto px:dst){
+            assert((px>>24)==192);
+            for(unsigned shift:{0,8,16}) assert(((px>>shift)&255)==((color>>shift)&255)*3/4);
+        }
+    }
+    StartPress press;
+    assert(!press.Update(1,true,false,true,false) && !press.holding);
+    assert(!press.Update(2,true,true,true,false)); // drag onto the button
+    press.Update(3,false,false,true,false);
+    assert(press.Update(4,true,true,true,false));
+    assert(!press.Update(8,true,false,false,false) && !press.holding);
+    press.Update(9,false,false,true,false);
+    assert(press.Update(10,true,true,true,false));
+    assert(!press.Update(310,true,true,false,false) && !press.holding);
+    assert(!press.Update(311,true,true,true,false)); // no re-arm while down
+    press.Update(312,false,false,true,false);
+    assert(press.Update(320,true,true,true,false));
+    assert(!press.Update(350,false,true,false,false) && press.holding);
+    assert(!press.Update(446,false,true,false,false) && !press.holding);
+    for(DWORD style=0;style<StyleCount;++style) for(int scenario=0;scenario<5;++scenario){
+        Snapshot m;
+        m.selected=style;
+        m.m_keptPixels={42};
+        m.m_keptAt=clockMs;
+        m.m_keptRect=rest;
+        assert(m.BeginClose(nullptr,rest,225,1.f,1.f,[](){},false,scenario==0));
+        assert(!m.visible && !m.captures && m.uploads==1);
+        auto noReveal=[](){assert(false);};
+        clockMs+=16;
+        assert(m.Tick(noReveal,false) && !m.visible);
+        if(scenario==0){
+            assert(press.Update(clockMs,true,true,true,false));
+            assert(m.Tick(noReveal,true,false,false,press.holding));
+            assert(m.visible && m.flat && m.m_waitForHide);
+            clockMs+=96;
+            press.Update(clockMs,false,true,false,false);
+            assert(press.holding && m.Tick(noReveal,true,false,false,true) && m.m_curPhase==0);
+            clockMs+=16;
+            press.Update(clockMs,false,true,false,true);
+            assert(!press.holding && m.Tick(noReveal,true,false,true,press.holding));
+            assert(!m.m_waitForHide && m.m_curPhase==0 && m.m_layer==layers[style]);
+            clockMs+=33;
+            assert(m.Tick(noReveal,false,true,true) && m.m_curPhase>0 && m.visible);
+        } else {
+            if(scenario==4) m.failStep=6;
+            if(scenario==3) clockMs+=100;
+            bool ok=m.Tick(noReveal,scenario==1 || scenario==4,scenario==2,scenario==1);
+            if(scenario==4) assert(!ok && !m.visible && m.m_mode==Snapshot::Mode::Idle);
+            else {
+                assert(ok && m.visible && m.m_frosted && !m.flat && m.m_layer==layers[style]);
+                assert(m.m_curPhase>0 && m.m_curPhase<1);
+            }
+        }
+        assert(!m.captures && m.uploads==1 && m.m_keptPixels[0]==42);
+    }
+    puts("Start: button hold, release, cancellation, slide, departure, timeout and failed handoff passed");
+    // Match a 30 fps recording: the shell can keep sliding in front of a
+    // topmost window even when the host has already requested a hide.
+    for(DWORD style=0;style<StyleCount;++style) for(int delay : {0, 16, 33, 66, 100, 133, 166, 200, 281, 1000}){
+        Tap tap;
+        Snapshot m;
+        m.selected=style;
+        m.m_keptPixels={42};
+        m.m_keptAt=clockMs;
+        m.m_keptRect=rest;
+        const int began=clockMs;
+        assert(m.BeginClose(nullptr,rest,225,1.f,1.f,[&](){tap.SyncCloseCommit(123);}));
+        for(int frame=1;frame<=18;++frame){
+            const int ms=frame*1000/30;
+            clockMs=began+ms;
+            if(ms>=delay) tap.m_closeCommit.status=FakeCommit::StatusCode::Completed;
+            tap.SyncCloseCommit(123);
+            const bool parked=ms>=200;
+            const bool sliding=ms>=33 && delay>32;
+            m.Tick([](){assert(false);},tap.share.closeAck==123,parked,sliding);
+            assert(m.visible==(ms<340));
+            if(m.visible){
+                assert(m.m_layer==layers[style] && m.uploads==1 && !m.captures);
+                assert(m.m_frosted==sliding);
+                if(ms>=66) assert(!m.flat && std::abs(m.m_curPhase-ms/340.f)<0.001f);
+            }
+        }
+        assert(!m.visible && m.m_mode==Snapshot::Mode::Idle);
+        tap.EndCloseCommit();
+        assert(tap.shown);
+    }
+    clockMs=1000;
+    puts("Start: 150 simulated 30 fps closes including late or missing compositor replies passed");
+    for(DWORD style=0;style<StyleCount;++style) for(bool cached:{true,false}){
+        Snapshot late;
+        late.selected=style;
+        if(cached){
+            late.m_keptAt=clockMs;
+            late.m_keptRect=rest;
+            late.m_keptPixels={42};
+        }
+        assert(late.BeginClose(nullptr,rest,225,1.f,1.f,[](){},true));
+        assert(late.Tick([](){assert(false);},false,false,true));
+        assert(late.visible && !late.captures && late.m_frosted==cached && late.intros==!cached);
+        clockMs+=100;
+        assert(late.Tick([](){assert(false);},true,true,true) && late.m_curPhase>0 && !late.flat);
+        assert(late.m_layer==layers[style]);
+        clockMs+=240;
+        assert(!late.Tick([](){assert(false);},true,true,true) && !late.visible);
+    }
+    puts("Start: all 30 already sliding cases with or without a still passed");
+    for(DWORD style=0;style<StyleCount;++style) for(int fps:{60,120,144}){
+        Snapshot held;
+        held.m_keptAt=clockMs;
+        held.m_keptRect=rest;
+        held.m_keptPixels={42};
+        held.selected=style;
+        assert(held.BeginClose(nullptr,rest,225,1.f,1.f,[](){},false,true));
+        clockMs+=180;
+        assert(held.Tick([](){assert(false);},false,false,false,true));
+        assert(!held.visible && held.m_curPhase==0);
+        const int release=clockMs;
+        for(int frame=0;frame<=fps/2;++frame){
+            const int ms=frame*1000/fps;
+            clockMs=release+ms;
+            held.Tick([](){assert(false);},ms>=100,ms>=180,true,false);
+            assert(held.visible==(ms<340));
+            if(held.visible){
+                assert(held.m_layer==layers[style] && held.m_frosted);
+                assert(std::abs(held.m_curPhase-ms/340.f)<.001f);
+            }
+        }
+        assert(!held.captures && held.uploads==1);
+    }
+    puts("Start: 45 held presses with late hide at 60/120/144 Hz passed");
+    clockMs=1000;
+    for(LONG token : {0L,1L,100L,StartCloseMask}){
+        const LONG_PTR low=(LONG_PTR(1)<<40)-1;
+        assert((StartCloseRequest(token)&low)==0);
+        assert(StartCloseToken(StartCloseRequest(token)|low)==token);
+    }
+    printf("Start: hidden first frame, commit wait, timeout cancellation and request fields passed\n");
+    for (int i=0;i<2;++i){
+        auto& a=g_anchors[i];
+        a.createdAt=9950;
+        a.kind=c_openAnimation;
+        a.glassKey=10+i;
+        a.bodyInPicture[2]=a.pictureWidth=1200;
+        a.bodyInPicture[3]=a.pictureHeight=800;
+    }
+    bool accepted=ClaimPictureGlass({0,0,1200,800},0.7f,true,{1200,800});
+    printf("one cached draw: accepted=%d A=%d B=%d\n",accepted,int(g_anchors[0].haveGlass.load()),int(g_anchors[1].haveGlass.load()));
+
+    assert(!accepted && !g_anchors[0].haveGlass && !g_anchors[1].haveGlass);
+    assert(!g_pictureGlassNext);
+    const auto claim=[](){return ClaimPictureGlass({0,0,1200,800},0.7f,true,{1200,800});};
+    auto& a=g_anchors[0];
+    auto& b=g_anchors[1];
+    b.createdAt=0;
+    assert(!ClaimPictureGlass({0,0,1200,800},0.7f,true,{2560,1440}));
+    assert(!ClaimPictureGlass({128,128,1328,928},0.7f,false,{1200,800}));
+    assert(claim() && a.haveGlass && !b.haveGlass);
+    b.createdAt=9970;b.glassKey=10;
+    assert(claim() && b.haveGlass);
+    b.createdAt=0;a.createdAt=6000;assert(!claim());
+    a.createdAt=9240; a.startedAt=9300; a.lastMarkerAt=9700; assert(!claim());
+    a.kind=c_restoreAnimation;assert(!claim());
+    a.openMs=1200;assert(claim());
+    a.iconic=true;assert(!claim());
+    Sim e;
+    HWND h=reinterpret_cast<HWND>(10);
+    e.OnDropletEvent(EVENT_SYSTEM_MINIMIZESTART,h);
+    assert(e.pendingCues.size()==1);
+    clockMs=1100;
+    e.OnDropletEvent(EVENT_SYSTEM_MINIMIZEEND,h);
+    assert(e.pendingCues.empty() && seams==1);
+    clockMs=1185;
+    e.FireCue(1);
+    assert(folds==0);
+    e.OnDropletEvent(EVENT_SYSTEM_MINIMIZEEND,h);
+    assert(seams==1);
+    e.OnDropletEvent(EVENT_SYSTEM_MINIMIZESTART,h);
+    e.FireCue(1);
+    assert(!folds && e.pendingCues.size()==1);
+    clockMs=1370;
+    e.FireCue(1);e.FireCue(1);
+    assert(folds==1 && e.pendingCues.empty());
+    e.OnDropletEvent(EVENT_SYSTEM_MINIMIZESTART,h);
+    e.CancelCues(nullptr);assert(e.pendingCues.empty());
+    printf("all motion regression checks passed\n");
+}
+"""
+
+
+def main():
+    parts = {
+        "CLOSE_HANDOFF": section("OpenGlassTaskbar/starttap.cpp", "void PublishCloseAck(", "void SetMenuOpacity(")
+            .replace("wux::Hosting::ElementCompositionPreview::GetElementVisual(content)", "content")
+            .replace("winrt::Windows::Foundation::AsyncStatus", "FakeCommit::StatusCode"),
+        "TIMING": section("OpenGlass/Shared.hpp", "constexpr DWORD c_windowDropletDefaultMs", "inline D2D1_COLOR_F g_color"),
+        "RECORDS": section(HANDLER, "constexpr int c_openAnimation", "LONGLONG QpcFrequency()"),
+        "CLAIM": section(HANDLER, "bool WindowMotionHandler::ClaimPictureGlass", "bool WindowMotionHandler::GetGlassUnder").replace("WindowMotionHandler::", ""),
+        "PENDING": section(CUES, "struct PendingCue", "std::map<HWND, ULONGLONG> recentSeam"),
+        "CANCEL": section(CUES, "void CancelCues", "void ReadMotionMode"),
+        "TIMER": section(CUES, "void QueueCue", "void NoteCue"),
+        "EVENTS": section(CUES, "void OnDropletEvent", "void OnEvent"),
+        "LAYERS": section("OpenGlassTaskbar/GlassMotion.h", "enum class Layer", "struct Rect {"),
+        "BEGIN_OPEN": section(LENS, "bool BeginOpen(", "// Prepare the snapshot off screen"),
+        "PRESS": section("OpenGlassTaskbar/startglass.h", "struct StartPress", "inline bool OverStartButton"),
+        "FROST": section(LENS, "static constexpr UINT FrostSize", "bool UseFrostedSurface()"),
+        "TICK": section(LENS, "bool Tick(", "private:"),
+        "KEPT": section(LENS, "bool HasKept", "bool ReadyForClose"),
+        "BEGIN_CLOSE": section(LENS, "bool BeginClose(", "// Advances Open or Close"),
+        "INVALIDATE": section(LENS, "void InvalidateSnapshot", "// Hides the reusable overlay"),
+    }
+    code = TEMPLATE
+    for name, body in parts.items():
+        code = code.replace("/* " + name + " */", body)
+    # Replace just the registry source. The style and pair selection code remains production code.
+    code = code.replace("const DWORD selection = GlassMotion::ReadSelection()", "const DWORD selection = selected")
+    with tempfile.TemporaryDirectory() as work:
+        source = Path(work) / "motion.cpp"
+        source.write_text(code, encoding="utf-8")
+        subprocess.run(["cl.exe", "/nologo", "/EHsc", "/std:c++20", "/utf-8", "/UNDEBUG",
+                        "/I" + str(ROOT / "Common"), "/I" + str(ROOT / "OpenGlassTaskbar"), source, "user32.lib"], cwd=work, check=True)
+        subprocess.run([Path(work) / "motion.exe"], cwd=work, check=True)
+
+
+if __name__ == "__main__":
+    main()

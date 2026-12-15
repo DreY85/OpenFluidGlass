@@ -20,6 +20,9 @@
 #include "pilllog.h"
 #include "pillshare.h"
 #include "startshare.h"
+#include "dockmotion.h"
+#include "startlens.h"
+#include "appmotion.h"
 
 struct ACCENT_POLICY { DWORD AccentState, AccentFlags, GradientColor, AnimationId; };
 struct WINDOWCOMPOSITIONATTRIBDATA { DWORD Attrib; PVOID pvData; SIZE_T cbData; };
@@ -36,7 +39,7 @@ namespace
 	struct Settings
 	{
 		int height, padding, gap;
-		bool join, animate;
+		bool join, animate, waveHeadroom;
 	};
 
 	HWND g_host{};
@@ -61,6 +64,18 @@ namespace
 		return false;
 	}
 
+	bool ReadDwmFlag(const wchar_t* name, DWORD fallback)
+	{
+		DWORD value = fallback, size = sizeof(value);
+		if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", name, RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS)
+		{
+			value = fallback;
+			size = sizeof(value);
+			if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\DWM", name, RRF_RT_REG_DWORD, nullptr, &value, &size) != ERROR_SUCCESS) value = fallback;
+		}
+		return value != 0;
+	}
+
 	// Read as soon as the key changes, so the Taskbar tab's changes show while it is being tuned.
 	// Turning the taskbar off there closes this host, which brings the normal taskbar back.
 	void LoadSettings()
@@ -75,6 +90,7 @@ namespace
 		g_settings.gap = static_cast<int>(ReadPillSetting(PillGap));
 		g_settings.join = ReadPillSetting(PillJoin) != 0;
 		g_settings.animate = ReadPillSetting(PillAnimate) != 0;
+		g_settings.waveHeadroom = ReadDwmFlag(L"FluidGlass", 1) && ReadDwmFlag(L"FluidGlassMotion", 1);
 	}
 
 	// Rare events (attach attempts, nudges) to %TEMP%\pillhost.txt, timestamped like the TAP's log. A line is only queued
@@ -868,6 +884,10 @@ namespace
 		return above;
 	}
 
+	// The ripple on the apps pill's top edge when a window folds into its button, a seam closes, or Start opens or closes.
+	DockMotion::Rim g_motionRim;
+	bool g_hasWaveHeadroom{};
+
 	// Places the pills right under the taskbar, in its band (topmost or not), following it as it moves.
 	void Follow()
 	{
@@ -935,6 +955,12 @@ namespace
 		const bool barMoved = !EqualRect(&bar, &g_lastBar);
 		g_lastBar = bar;
 		const bool vertical = bar.bottom - bar.top > bar.right - bar.left;
+		MONITORINFO barMonitor{ sizeof(barMonitor) };
+		const bool bottomBar = visible && !vertical && GetMonitorInfoW(MonitorFromRect(&bar, MONITOR_DEFAULTTONEAREST), &barMonitor)
+			&& bar.top >= (barMonitor.rcMonitor.top + barMonitor.rcMonitor.bottom) / 2;
+		const bool useWaveHeadroom = bottomBar && g_settings.waveHeadroom;
+		g_hasWaveHeadroom = useWaveHeadroom;
+		const LONG permanentWavePad = useWaveHeadroom ? static_cast<LONG>(std::lround(DockMotion::TopPadLogical * ((dpi ? dpi : 96) / 96.0))) : 0;
 		const double now = Seconds();
 		const double elapsed = g_lastStep > 0.0 ? std::clamp(now - g_lastStep, 0.0, 0.1) : 0.0;
 		g_lastStep = now;
@@ -1026,7 +1052,11 @@ namespace
 				}
 			}
 			bool moving = false;
-			const RECT want = StepMotion(motion, target, vertical, elapsed, moving);
+			RECT want = StepMotion(motion, target, vertical, elapsed, moving);
+			// Permanent transparent headroom above bottom taskbar pills (IdlePad at rest) so starting or
+			// ending a wave NEVER resizes the pill HWND and can never flash a tall pill.
+			g_motionRim.EnsureIdlePad(pill, useWaveHeadroom);
+			if (permanentWavePad > 0) want.top -= permanentWavePad;
 #ifdef FLUIDGLASS_LOGS
 			// Log builds only: the apps pill's goal and where it goes, each frame it moves, to see an app closing.
 			if (index == 0 && g_entranceDone && (moving || !EqualRect(&target, &g_tracedTarget)))
@@ -1108,13 +1138,37 @@ namespace
 		case PillChanged:
 			Follow();
 			return 0;
+		case MotionCue::Message:
+			if (wParam >= MotionCue::Fold && wParam <= MotionCue::StartClose)
+			{
+#ifdef FLUIDGLASS_LOGS
+				g_motionRim.note = Log;
+#endif
+				// A window folds into, or closes from, its own button, so the ripple runs on the pill that holds that button.
+				// Start's button sits in the apps pill.
+				HWND pill = g_pills[0];
+				if (wParam == MotionCue::Fold || wParam == MotionCue::Seam)
+					for (const HWND candidate : g_pills)
+					{
+						RECT r{};
+						if (candidate && IsWindowVisible(candidate) && GetWindowRect(candidate, &r) && LONG(lParam) >= r.left && LONG(lParam) < r.right) { pill = candidate; break; }
+					}
+				g_motionRim.Begin(window, pill, static_cast<MotionCue::Kind>(wParam), static_cast<LONG>(lParam), g_hasWaveHeadroom);
+			}
+			return 0;
 		case WM_TIMER:
+			if (wParam == DockMotion::Timer)
+			{
+				g_motionRim.Frame(window);
+				return 0;
+			}
 			Follow();
 			return 0;
 		case WM_CLOSE:
 			DestroyWindow(window);
 			return 0;
 		case WM_DESTROY:
+			g_motionRim.Stop(window);
 			PostQuitMessage(0);
 			return 0;
 		}
@@ -1136,6 +1190,21 @@ namespace
 	{
 		switch (message)
 		{
+		case WM_NCHITTEST:
+			if (IsPill(window)) return HTTRANSPARENT;
+			break;
+		case WM_PAINT:
+			if (IsPill(window))
+			{
+				PAINTSTRUCT ps{};
+				if (HDC dc = BeginPaint(window, &ps))
+				{
+					FillRect(dc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+					EndPaint(window, &ps);
+					return 0;
+				}
+			}
+			break;
 		case WM_SIZE:
 			if ((wParam == SIZE_MINIMIZED || wParam == SIZE_MAXIMIZED) && IsPill(window))
 			{
@@ -1197,6 +1266,10 @@ namespace
 		// the pills went with the rest and left the bare taskbar behind. They stay, like the taskbar.
 		const BOOL excluded = TRUE;
 		DwmSetWindowAttribute(window, DWMWA_EXCLUDED_FROM_PEEK, &excluded, sizeof(excluded));
+		const DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_DONOTROUND;
+		DwmSetWindowAttribute(window, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+		const COLORREF noBorder = DWMWA_COLOR_NONE;
+		DwmSetWindowAttribute(window, DWMWA_BORDER_COLOR, &noBorder, sizeof(noBorder));
 		return window;
 	}
 
@@ -1251,6 +1324,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int)
 	Follow();
 	// Glass under the Start menu and Search; it ends with the process.
 	std::thread(StartGlass::Run, instance).detach();
+	// System-wide Liquid Glass Droplet animations for all non-Explorer application windows.
+	std::thread(AppMotion::Run, instance).detach();
 
 	MSG message;
 	while (GetMessageW(&message, nullptr, 0, 0) > 0)

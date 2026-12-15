@@ -70,6 +70,9 @@ namespace StartGlass
 		bool onScreen{}, visible{}, unparked{};
 		RECT laidOut{};	// where a fresh Start laid its menu out, while unparked
 		ULONGLONG uncloakedAt{};	// when an unparked Start uncloaked
+		LONG closeAck{};
+		LONG lensSeq{};	// incremented by starttap each frame it advances the open lens reveal
+		LONG lensPhase{};	// 0..10000 (phase * 10000) directly from starttap's CompositionTarget::Rendering
 	};
 
 	DWORD FindProcess(const wchar_t* exe)
@@ -254,6 +257,9 @@ namespace StartGlass
 		surface.window = reinterpret_cast<HWND>(copy.window);
 		surface.watched = surface.window;
 		surface.rect = copy.menu;
+		surface.closeAck = copy.closeAck;
+		surface.lensSeq = copy.lensSeq;
+		surface.lensPhase = copy.lensPhase;
 		surface.cloaked = surface.window ? surface.cloakState.load() : 1;
 		MONITORINFO monitor{ sizeof(monitor) };
 		GetMonitorInfoW(MonitorFromRect(&copy.menu, MONITOR_DEFAULTTONEAREST), &monitor);
@@ -307,12 +313,31 @@ namespace StartGlass
 	constexpr UINT GlassReturn = WM_APP + 3;	// posted by the glass to itself after another program minimized or maximized it
 	HWND g_glassWindow{};	// the glass thread's own copy, for the hook
 	HHOOK g_glassHook{};
+	bool g_snapshotDirty{};
 	bool g_glassReturned{};	// put back after a minimize, so Run places it again even where it already was
 
 	LRESULT CALLBACK GlassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 	{
 		switch (message)
 		{
+		case WM_DISPLAYCHANGE:
+		case WM_DPICHANGED:
+		case WM_THEMECHANGED:
+		case WM_SETTINGCHANGE:
+		case WM_DWMCOLORIZATIONCOLORCHANGED:
+			g_snapshotDirty = true;
+			break;
+		case WM_PAINT:
+		{
+			PAINTSTRUCT ps{};
+			if (HDC dc = BeginPaint(window, &ps))
+			{
+				FillRect(dc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+				EndPaint(window, &ps);
+				return 0;
+			}
+			break;
+		}
 		case WM_SIZE:
 			if (wParam == SIZE_MINIMIZED || wParam == SIZE_MAXIMIZED)
 			{
@@ -379,6 +404,17 @@ namespace StartGlass
 		return static_cast<LONG_PTR>(radius) + 1;
 	}
 
+	inline void SetGlassBorderless(HWND glass, bool borderless)
+	{
+		if (!glass) return;
+		const DWMNCRENDERINGPOLICY policy = borderless ? DWMNCRP_DISABLED : DWMNCRP_ENABLED;
+		DwmSetWindowAttribute(glass, DWMWA_NCRENDERING_POLICY, &policy, sizeof(policy));
+		const DWM_WINDOW_CORNER_PREFERENCE corner = borderless ? DWMWCP_DONOTROUND : DWMWCP_ROUND;
+		DwmSetWindowAttribute(glass, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+		const COLORREF border = DWMWA_COLOR_NONE;
+		DwmSetWindowAttribute(glass, DWMWA_BORDER_COLOR, &border, sizeof(border));
+	}
+
 	HWND MakeGlass(HINSTANCE instance)
 	{
 		const HWND glass = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, StartGlassClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
@@ -387,8 +423,9 @@ namespace StartGlass
 		ACCENT_POLICY accent{ 3, 0x40000000, 0, 0 };
 		WINDOWCOMPOSITIONATTRIBDATA data{ 19, &accent, sizeof(accent) };
 		if (setAttribute) setAttribute(glass, &data);
-		const DWM_WINDOW_CORNER_PREFERENCE corner = DWMWCP_ROUND;
-		DwmSetWindowAttribute(glass, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
+		// Start borderless (DWMWCP_DONOTROUND + DWMNCRP_DISABLED) so Windows 11's CWindowBorder
+		// never draws an empty white 1px rectangle around StartGlass while StartLens expands.
+		SetGlassBorderless(glass, true);
 		const BOOL excluded = TRUE;
 		DwmSetWindowAttribute(glass, DWMWA_EXCLUDED_FROM_PEEK, &excluded, sizeof(excluded));
 		// Out for good and cloaked while no flyout needs it: shown from hidden, it came out two frames into the slide.
@@ -399,8 +436,116 @@ namespace StartGlass
 		return glass;
 	}
 
+	constexpr wchar_t LastStartRestValue[] = L"LastStartRest";
+	struct SavedStartRest
+	{
+		RECT rest;
+		RECT monitor;
+		UINT dpi;
+	};
+
+	inline RECT LoadSavedStartRest()
+	{
+		SavedStartRest saved{};
+		DWORD size = sizeof(saved);
+		if (RegGetValueW(HKEY_CURRENT_USER, PillSettingsKey, LastStartRestValue, RRF_RT_REG_BINARY, nullptr, &saved, &size) != ERROR_SUCCESS || size != sizeof(saved))
+			return {};
+		if (IsRectEmpty(&saved.rest) || !saved.dpi) return {};
+		MONITORINFO mi{ sizeof(mi) };
+		const HMONITOR mon = MonitorFromRect(&saved.rest, MONITOR_DEFAULTTONEAREST);
+		if (!mon || !GetMonitorInfoW(mon, &mi) || !EqualRect(&mi.rcMonitor, &saved.monitor)) return {};
+		return saved.rest;
+	}
+
+	inline void SaveStartRest(const RECT& rest, UINT dpi)
+	{
+		if (IsRectEmpty(&rest) || !dpi) return;
+		MONITORINFO mi{ sizeof(mi) };
+		const HMONITOR mon = MonitorFromRect(&rest, MONITOR_DEFAULTTONEAREST);
+		if (!mon || !GetMonitorInfoW(mon, &mi)) return;
+		static SavedStartRest lastSaved{};
+		const SavedStartRest current{ rest, mi.rcMonitor, dpi };
+		if (!memcmp(&current, &lastSaved, sizeof(current))) return;
+		if (RegSetKeyValueW(HKEY_CURRENT_USER, PillSettingsKey, LastStartRestValue, REG_BINARY, &current, sizeof(current)) == ERROR_SUCCESS)
+			lastSaved = current;
+	}
+
+	inline LONG StartButtonAnchorX(const RECT& area, float scale)
+	{
+		RECT pillRect{};
+		if (g_pills[0] && IsWindowVisible(g_pills[0]) && GetWindowRect(g_pills[0], &pillRect) && pillRect.right > pillRect.left)
+		{
+			const LONG x = pillRect.left + static_cast<LONG>(std::lround((std::min)(0.5f * (pillRect.right - pillRect.left), 25.f * scale)));
+			if (x >= area.left && x <= area.right) return x;
+		}
+		return (area.left + area.right) / 2;
+	}
+
+	// Pressing Start precedes the shell's dismissal. Only prepare the existing
+	// snapshot on that edge. A drag, long press or cancelled click must give
+	// the live visual back without playing an animation or a taskbar wave.
+	struct StartPress
+	{
+		bool down{}, holding{};
+		ULONGLONG pressedAt{}, releasedAt{};
+
+		bool Update(ULONGLONG now, bool pressed, bool inside, bool ready, bool closing)
+		{
+			const bool edge = pressed && !down;
+			down = pressed;
+			if (closing) holding = false;
+			if (holding)
+			{
+				if (!pressed && !releasedAt) releasedAt = now;
+				if (!inside || now - pressedAt >= 300 || (releasedAt && now - releasedAt >= 96))
+					holding = false;
+				return false;
+			}
+			if (!closing && edge && inside && ready)
+			{
+				pressedAt = now;
+				releasedAt = 0;
+				holding = true;
+				return true;
+			}
+			return false;
+		}
+	};
+
+	// A coalesced shell update can jump straight from resting to parked.
+	// Use a single edge for either kind of dismissal. Search owns its own handoff.
+	inline bool StartDismissed(bool closing, bool wasClosing, bool armed, bool parked, bool searchVisible)
+	{
+		return !wasClosing && (closing || (armed && parked && !searchVisible));
+	}
+
+	inline bool OverStartButton(float scale)
+	{
+		RECT pill{};
+		POINT cursor{};
+		if (!g_pills[0] || !IsWindowVisible(g_pills[0]) || !GetWindowRect(g_pills[0], &pill) || !GetCursorPos(&cursor)) return false;
+		pill.right = (std::min)(pill.right, pill.left + std::lround(50.f * scale));
+		// The shell button extends through the gap under the rounded pill.
+		MONITORINFO monitor{ sizeof(monitor) };
+		if (GetMonitorInfoW(MonitorFromRect(&pill, MONITOR_DEFAULTTONEAREST), &monitor)
+			&& pill.bottom >= monitor.rcMonitor.bottom - std::lround(12.f * scale))
+			pill.bottom = monitor.rcMonitor.bottom;
+		return PtInRect(&pill, cursor) != FALSE;
+	}
+
+	inline LONG_PTR PackGlassUserData(LONG_PTR radiusData, bool hideMenu, bool lensOpen, float anchorLogicalX)
+	{
+		LONG_PTR value = radiusData & StartGlassRadiusMask;
+		if (hideMenu) value |= StartGlassHideBit;
+		if (lensOpen) value |= StartGlassLensOpenBit;
+		const auto ax = static_cast<int16_t>(std::clamp(std::lround(anchorLogicalX * 4.f), -32768l, 32767l));
+		value |= static_cast<LONG_PTR>(static_cast<uint64_t>(static_cast<uint16_t>(ax)) << StartGlassAnchorShift);
+		return value;
+	}
+
 	void Run(HINSTANCE instance)
 	{
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 		WNDCLASSW type{};
 		type.lpfnWndProc = GlassProc;
 		type.hInstance = instance;
@@ -420,15 +565,39 @@ namespace StartGlass
 		HWND glass{};
 		bool shown{}, focused{}, closing{}, met{}, startWasUp{}, hurried{}, searchWasOut{}, taskbarHeld{};
 		DWORD startPid{}, searchPid{};
-		RECT last{}, seen{}, parked{}, rest{}, slideFrom{};
+		RECT last{}, seen{}, parked{}, rest = LoadSavedStartRest(), slideFrom{};
 		LONG step{}, stepBefore{}, slideSeen{};
 		bool fromBelow{};	// the last step came from below every screen
+		MotionCue::Kind lastMotion = MotionCue::StartIdle;	// the last Start cue sent to the taskbar ripple
 		bool seenStart{};	// what was last seen was Start's menu, not Search's
 		bool openSeen{};	// the TAP has seen a frame of this opening
 		double seenAt{}, gap{}, gapBefore{}, slideAt{}, anchorAt{}, openAt{};
 		double frame = 1000.0 / 60;	// ms between two frames of the display
 		ULONGLONG settingRead{}, wokeAt{};
 		LONG_PTR radius = GlassCornerRadius();	// what the glass window's user data holds while the glass shows
+		bool motionOn = StartLens::MotionEnabled();
+		bool waitingForRest{};
+		double lensOpenAt{};
+		bool hideStartMenu{};
+		LONG closeToken{};
+		bool closeArmed{};
+		StartPress press{};
+		double nativeCloseAt{};
+		RECT closeRect{};
+		const auto armClose = [&]()
+		{
+			do
+			{
+				closeToken = (closeToken % StartCloseMask) + 1;
+			}
+			while (closeToken == start.closeAck);
+		};
+		bool glassBorderless = true;
+		bool keptThisOpen{};
+		bool reachedRestThisOpen{};
+		ULONGLONG keptAt{};
+		StartLens::Controller lensController;
+		HWND snapshotOwner{};
 		bool out{};	// uncloaked, on screen or parked below it
 		int lastStirring{};
 		const ULONGLONG began = GetTickCount64();
@@ -453,12 +622,24 @@ namespace StartGlass
 					glass = g_glassWindow = MakeGlass(instance);
 					if (!g_glassHook) g_glassHook = SetWindowsHookExW(WH_CBT, GlassHook, nullptr, GetCurrentThreadId());
 					shown = out = false;
+					glassBorderless = true;
 					last = {};
 					Log(L"start glass: on");
 				}
-				else if (!enabled && glass) { DestroyWindow(glass); glass = g_glassWindow = nullptr; Log(L"start glass: off"); }
+				else if (!enabled && glass) { lensController.InvalidateSnapshot(); lensController.DestroyAll(); StartLens::ClearGlassLens(glass); DestroyWindow(glass); glass = g_glassWindow = nullptr; waitingForRest = false; hideStartMenu = false; Log(L"start glass: off"); }
 				// Read live too, so the flyout's corners follow a change of the Corner radius setting at its next opening.
 				radius = GlassCornerRadius();
+				const bool wasMotionOn = motionOn;
+				motionOn = StartLens::MotionEnabled();
+				if (!motionOn && glass && (wasMotionOn || lensController.Active() || waitingForRest || hideStartMenu))
+				{
+					lensController.Stop();
+					lensController.InvalidateSnapshot();
+					waitingForRest = false;
+					hideStartMenu = false;
+					StartLens::ClearGlassLens(glass);
+					if (start.wake) SetEvent(start.wake);
+				}
 				// Resting TAPs would only swap the acrylic the next time their flyout opens.
 				if (switched) for (const auto& surface : surfaces) if (surface.wake) SetEvent(surface.wake);
 			}
@@ -480,6 +661,20 @@ namespace StartGlass
 			const bool flyoutFocused = !now || now == start.window || now == search.window;
 			// A fresh Start lays its menu out on screen before it parks it below, and at sign-in nothing holds the
 			// foreground, so the glass showed there, empty. It waits until Start or Search has really had the foreground.
+			if (start.pid != startPid || start.window != snapshotOwner || g_snapshotDirty)
+			{
+				lensController.InvalidateSnapshot();
+				keptThisOpen = false;
+				g_snapshotDirty = false;
+				snapshotOwner = start.window;
+				if (lensController.Active() || (waitingForRest && (start.pid != startPid || !start.window)))
+				{
+					waitingForRest = false;
+					lensController.Stop();
+					hideStartMenu = false;
+					if (start.wake) SetEvent(start.wake);
+				}
+			}
 			if (start.pid != startPid || search.pid != searchPid) { startPid = start.pid; searchPid = search.pid; met = false; }
 			if (now && (now == start.window || now == search.window)) met = true;
 			// The TAPs only follow their flyout frame by frame while woken. Start opening gives Search the foreground
@@ -494,7 +689,9 @@ namespace StartGlass
 			bool startShown = start.window && (start.cloaked == 0 || (start.onScreen && flyoutFocused));
 			// Going over to Search, Start parks its menu a few frames before DWM reports it cloaked, and in that gap
 			// the glass went away and came back. A Start that was up and has parked again has handed over to Search.
-			if (!startShown) startWasUp = false;
+			// Some systems skip the parked frame. Check before updating startWasUp.
+			const bool firstOnScreen = startShown && start.onScreen && !startWasUp && !shown;
+			if (!startShown) { startWasUp = false; keptThisOpen = false; reachedRestThisOpen = false; keptAt = 0; }
 			else if (start.onScreen && !start.unparked) startWasUp = true;
 			else if (startWasUp && search.visible) startShown = false;
 			const bool open = startShown ? start.onScreen : search.visible;
@@ -549,7 +746,38 @@ namespace StartGlass
 				seenStart = startShown;
 				seenAt = ms;
 			}
-			if (startShown && start.onScreen && !closing && ms - seenAt > 100) rest = start.rect;
+			// Detect the very first downward slide frame ONLY after Start has already finished opening and settled at rest
+			// (step > 0 guarantees downward motion so an upward opening slide can NEVER trigger closing!).
+			if (reachedRestThisOpen && !waitingForRest && (!lensController.Active() || press.holding)
+				&& open && startShown && shown && !closing && start.onScreen && !start.unparked && !IsRectEmpty(&rest)
+				&& fresh && step > 0
+				&& start.rect.left == rest.left && start.rect.right == rest.right
+				&& (start.rect.bottom - start.rect.top) == (rest.bottom - rest.top)
+				&& start.rect.top > rest.top + 2)
+			{
+				closing = true;
+				show = false;
+			}
+			if (startShown && start.onScreen && !closing && ms - seenAt > 100)
+			{
+				rest = start.rect;
+				const UINT dpi = start.window ? GetDpiForWindow(start.window) : 96;
+				const float scale = (std::max)(0.5f, (dpi ? dpi : 96) / 96.f);
+				SaveStartRest(rest, dpi ? dpi : 96);
+				if (motionOn && !waitingForRest && !lensController.Active())
+				{
+					if (shown && !hideStartMenu) reachedRestThisOpen = true;
+					lensController.Prewarm(instance, rest, scale);
+					if (shown && !hideStartMenu && now && (now == start.window || (now == search.window && !search.visible)) && (!keptThisOpen ? (ms - seenAt > 120) : (tick - keptAt >= 500)))
+					{
+						if (lensController.CaptureKeep(rest, scale))
+						{
+							keptThisOpen = true;
+							keptAt = tick;
+						}
+					}
+				}
+			}
 			// A fresh Start rests its menu where it laid it out, so its first opening goes by the uncloak like every other.
 			if (start.unparked && IsRectEmpty(&rest)) rest = start.laidOut;
 			RECT place = rect;
@@ -573,75 +801,285 @@ namespace StartGlass
 			// before the slide. Until the TAP sees the menu, the glass goes no further than four frames into the slide.
 			const bool opening = startShown && !start.onScreen && !startWasUp && start.cloaked == 0 && met && flyoutFocused
 				&& !IsRectEmpty(&parked) && !IsRectEmpty(&rest) && sameSize(rest, parked) && rest.top < parked.top;
-			if (opening && !anchorAt) anchorAt = ms;
-			if (opening && ms - anchorAt < OpeningWait)
+
+			// Both directions use the same style and the same Start button anchor.
+			const auto startScaleOf = [&]() -> float
 			{
-				show = true;
-				const double share = (std::min)(OpenShare(ms + frame - anchorAt - UncloakEarly), OpenCurve[4]);
-				place = parked;
-				OffsetRect(&place, 0, -static_cast<LONG>(std::lround(share * (parked.top - rest.top))));
-			}
-			// The TAP misses frames of Start's opening while the compositor keeps sliding the menu, and the glass that went
-			// back to the last frame the TAP saw dropped 50 to 100 px behind. So the opening has its own clock. The uncloak
-			// starts it, and the first frame the TAP sees sets it right. The TAP is never early, so every later frame can only
-			// set the clock earlier. The glass goes where the next frame should put the menu, never back down, never above
-			// where it rests, never below the TAP.
-			const bool rising = startShown && start.onScreen && !closing && !IsRectEmpty(&rest) && !IsRectEmpty(&parked)
-				&& sameSize(rest, parked) && sameSize(rect, rest) && rest.top < parked.top;
-			if (!rising) openAt = 0, openSeen = false;
-			// A menu Start never parked slides up where the TAP cannot see it, so the glass goes by the uncloak alone.
-			else if (start.unparked)
+				const UINT dpi = start.window ? GetDpiForWindow(start.window) : GetDpiForWindow(glass);
+				return (std::max)(0.5f, (dpi ? dpi : 96) / 96.f);
+			};
+
+			// Switching over to Search cancels any Start lens cleanly.
+			if (!startShown && search.visible)
 			{
-				if (!openSeen) openAt = (anchorAt ? anchorAt : ms) + UncloakEarly, openSeen = true;
-			}
-			else
-			{
-				if (!openAt && anchorAt && ms - anchorAt < OpeningWait) openAt = anchorAt + UncloakEarly;
-				if (fresh && rect.top < parked.top && (openAt || fromBelow))
+				if (waitingForRest)
 				{
-					const double at = seenAt - OpenTime(static_cast<double>(parked.top - rect.top) / (parked.top - rest.top));
-					openAt = openSeen ? (std::min)(openAt, at) : at;
-					openSeen = true;
+					waitingForRest = false;
+					StartLens::ClearGlassLens(glass);
 				}
+				if (lensController.Active()) lensController.Stop();
+				hideStartMenu = false;
 			}
-			if (!opening) anchorAt = 0;
-			if (openAt)
+
+			bool justBeganAnim = false;
+			bool resumeSlide = false;
+			if (closing && !wasClosing) nativeCloseAt = ms;
+			// There may be no saved rectangle after installation. Keep the menu hidden only
+			// until the TAP reports a stationary frame, with a bounded wait if it stops reporting.
+			const bool entering = motionOn && startShown && met && !closing && !shown &&
+				(opening || firstOnScreen || (start.unparked && !start.cloaked && open));
+			if (!waitingForRest && !lensController.ActiveOpen() && entering)
 			{
-				LONG top = parked.top - std::lround(OpenShare(ms + frame - openAt) * (parked.top - rest.top));
-				if (!start.unparked) top = (std::min)(top, rect.top);
-				if (sameSize(last, rest)) top = (std::min)(top, last.top);
-				top = (std::max)(top, rest.top);
-				place = rest;
-				OffsetRect(&place, 0, top - rest.top);
-				if ((rect.top <= rest.top && !start.unparked) || ms - openAt > 1000) openAt = 0;
+				if (lensController.ActiveClose()) lensController.StopClose();
+				waitingForRest = true;
+				lensOpenAt = ms;
+				hideStartMenu = true;
+				keptThisOpen = false;
+				reachedRestThisOpen = false;
+				keptAt = 0;
+				anchorAt = openAt = slideAt = 0;
+				if (start.wake) SetEvent(start.wake);
 			}
-			// Start slides its menu away the moment it loses the foreground, mostly while its UI thread is too busy for the
-			// TAP to see it, so the glass that went at once left the menu bare. Now the glass slides away on its own, the way
-			// Start's close goes, a frame ahead, and every frame the TAP does see sets its clock right.
-			if (closing && !wasClosing && shown && startShown && !IsRectEmpty(&parked) && sameSize(last, parked) && last.top < parked.top)
+
+			if (waitingForRest)
 			{
-				slideAt = ms + CloseDelay;
-				slideFrom = last;
-				slideSeen = start.rect.top;
-			}
-			if (slideAt)
-			{
-				const double travel = parked.top - slideFrom.top;
-				const double grows = std::exp(CloseLength / CloseEase) - 1;
-				if (start.onScreen && start.rect.top != slideSeen && start.rect.top > slideFrom.top && sameSize(start.rect, slideFrom))
+				const bool cancelled = !startShown || closing || (!open && start.cloaked);
+				const bool onScreen = start.onScreen && !IsRectEmpty(&start.rect);
+				const bool nearRest = onScreen && !IsRectEmpty(&rest) && sameSize(start.rect, rest) &&
+					std::abs(start.rect.top - rest.top) <= 4;
+				const bool settled = onScreen && (nearRest || ms - seenAt >= 36.0);
+				const bool timedOut = ms - lensOpenAt >= 220.0;
+				if (cancelled || settled || timedOut)
 				{
-					slideSeen = start.rect.top;
-					slideAt = ms - CloseEase * std::log(1 + (slideSeen - slideFrom.top) / travel * grows);
+					waitingForRest = false;
+					hideStartMenu = false;
+					if (!cancelled && onScreen)
+					{
+						// If still sliding the last few pixels, keep the known resting rectangle.
+						if (!nearRest || ms - seenAt >= 36.0) rest = start.rect;
+						place = rest;
+						const float scale = startScaleOf();
+						const LONG btnX = StartButtonAnchorX(rest, scale);
+						if (lensController.BeginOpen(instance, rest, btnX, scale))
+						{
+							hideStartMenu = true;
+							show = false;
+							justBeganAnim = true;
+							Log(L"start motion: styled open playing");
+						}
+						else
+						{
+							show = true;
+							Log(L"start motion: renderer unavailable, showing live Start");
+						}
+					}
+					if (start.wake) SetEvent(start.wake);
 				}
-				const double progress = (std::exp((ms + frame - slideAt) / CloseEase) - 1) / grows;
-				if (now == start.window || start.cloaked || !start.onScreen || progress >= 1) slideAt = 0;
 				else
 				{
+					show = false;
+					hideStartMenu = true;
+				}
+			}
+
+			// Keep the real glass visible while Start is processing the hide request.
+			// Do not expose a screenshot until the matching commit arrives.
+			const bool wasHolding = press.holding && lensController.ActiveClose();
+			press.holding = wasHolding;
+			const bool parkedNow = start.window && !start.onScreen && !IsRectEmpty(&start.rect);
+			const bool dismiss = StartDismissed(closing, wasClosing, closeArmed || wasHolding, parkedNow, search.visible);
+			const bool watchPress = motionOn && (closeArmed || wasHolding) && startShown && open;
+			const bool pressed = watchPress && (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000);
+			const bool inside = watchPress && (pressed || wasHolding) && OverStartButton(startScaleOf());
+			const bool prepare = press.Update(tick, pressed, inside,
+				closeArmed && shown && !wasClosing && !lensController.Active() && EqualRect(&last, &rest), closing || dismiss);
+			const bool cancelledPress = wasHolding && !press.holding && !closing && !dismiss;
+			// Do not take a new screenshot once the shell has already moved the menu.
+			const bool alreadySliding = parkedNow || (reachedRestThisOpen && sameSize(start.rect, rest) && start.rect.top > rest.top + 2);
+			const bool canBeginClose = (prepare || dismiss) && (startShown || (parkedNow && !search.visible))
+				&& motionOn && !lensController.ActiveClose()
+				&& ((shown && !IsRectEmpty(&last)) || (lensController.ActiveOpen() && !IsRectEmpty(&rest)));
+			if (canBeginClose)
+			{
+				closeRect = lensController.ActiveOpen() || (alreadySliding && !IsRectEmpty(&rest)) ? rest : last;
+				const RECT& targetRect = closeRect;
+				const float scale = startScaleOf();
+				const LONG btnX = StartButtonAnchorX(targetRect, scale);
+				const auto hideImmediately = [&]()
+				{
+					if (!closeArmed) armClose();
+					const LONG_PTR background = lensController.WaitingForHide() ? radius : 0;
+					SetWindowLongPtrW(glass, GWLP_USERDATA, PackGlassUserData(background, true, false, 0) | StartCloseRequest(closeToken));
+					if (start.wake) SetEvent(start.wake);
+				};
+				if (lensController.BeginClose(instance, targetRect, btnX, scale, 1.f, hideImmediately, alreadySliding, prepare))
+				{
+					hideStartMenu = true;
+					show = lensController.WaitingForHide();
+					slideAt = 0;
+					// Render the very first slide frame in this iteration too.
+					justBeganAnim = !alreadySliding;
+					Log(L"start motion: styled close started");
+				}
+			}
+			if (prepare && !lensController.ActiveClose()) press.holding = false;
+			if (lensController.Active())
+			{
+				if (lensController.ActiveClose() && !press.holding && !closing && (cancelledPress || (startShown && now == start.window && start.cloaked == 0 && start.onScreen)))
+				{
+					lensController.Stop();
+					hideStartMenu = false;
+					if (start.wake) SetEvent(start.wake);
+				}
+				else if (lensController.ActiveOpen() && (!startShown || (!open && start.cloaked)))
+				{
+					lensController.Stop();
+					hideStartMenu = false;
+					if (start.wake) SetEvent(start.wake);
+				}
+				else
+				{
+					const auto revealLive = [&]()
+					{
+						hideStartMenu = false;
+						show = true;
+						place = rest;
+						SetWindowLongPtrW(glass, GWLP_USERDATA, PackGlassUserData(radius, false, false, 0));
+						if (start.wake) SetEvent(start.wake);
+					};
+					if (!justBeganAnim)
+					{
+						const bool pending = lensController.WaitingForHide();
+						const bool committed = closeToken && start.closeAck == closeToken;
+						const bool departed = start.window && ((!start.onScreen && !IsRectEmpty(&start.rect))
+							|| (!startShown && start.cloaked));
+						const bool moved = !sameSize(start.rect, closeRect) || start.rect.top > closeRect.top + 2;
+						lensController.Tick(revealLive, committed, departed, moved, press.holding);
+						if (pending && !lensController.ActiveClose())
+						{
+							// Only a rendering failure should cede the animation to Windows.
+							resumeSlide = closing && !departed;
+							press.holding = false;
+							hideStartMenu = false;
+							if (start.wake) SetEvent(start.wake);
+						}
+					}
+					if (lensController.ActiveOpen())
+					{
+						if (lensController.FinishingOpen())
+						{
+							hideStartMenu = false;
+							show = true;
+							place = rest;
+						}
+						else
+						{
+							hideStartMenu = true;
+							show = false;
+							place = rest;
+						}
+					}
+					else if (lensController.ActiveClose())
+					{
+						show = lensController.WaitingForHide();
+						if (show) place = closeRect;
+						slideAt = 0;
+					}
+				}
+			}
+			else if (hideStartMenu && !waitingForRest && (!open || start.cloaked || !startShown || !closing))
+			{
+				hideStartMenu = false;
+				if (start.wake) SetEvent(start.wake);
+			}
+
+			const bool startActiveCue = motionOn && startShown && met && (open || waitingForRest || lensController.ActiveOpen());
+			const auto cue = startActiveCue ? (closing ? MotionCue::StartClose : MotionCue::StartOpen) : MotionCue::StartIdle;
+			if (cue != lastMotion)
+			{
+#ifdef FLUIDGLASS_LOGS
+				wchar_t cueLine[160];
+				swprintf_s(cueLine, L"start wave cue %d -> %d (start %d open %d met %d closing %d, on screen %d, cloaked %lu)",
+					static_cast<int>(lastMotion), static_cast<int>(cue), startShown, open, met, closing, start.onScreen, start.cloaked);
+				Log(cueLine);
+#endif
+				if (motionOn && cue == MotionCue::StartIdle && lastMotion == MotionCue::StartOpen) MotionCue::Send(MotionCue::StartClose, 0);
+				MotionCue::Send(cue, 0);
+				lastMotion = cue;
+			}
+
+			if (!waitingForRest && !lensController.Active())
+			{
+				if (opening && !anchorAt) anchorAt = ms;
+				if (opening && ms - anchorAt < OpeningWait)
+				{
 					show = true;
-					place = slideFrom;
-					OffsetRect(&place, 0, static_cast<LONG>(std::lround(progress * travel)));
-					// A late frame of the TAP sets the clock back, but the glass never goes back up.
-					if (place.top < last.top) place = last;
+					const double share = (std::min)(OpenShare(ms + frame - anchorAt - UncloakEarly), OpenCurve[4]);
+					place = parked;
+					OffsetRect(&place, 0, -static_cast<LONG>(std::lround(share * (parked.top - rest.top))));
+				}
+				// The TAP misses frames of Start's opening while the compositor keeps sliding the menu, and the glass that went
+				// back to the last frame the TAP saw dropped 50 to 100 px behind. So the opening has its own clock. The uncloak
+				// starts it, and the first frame the TAP sees sets it right. The TAP is never early, so every later frame can only
+				// set the clock earlier. The glass goes where the next frame should put the menu, never back down, never above
+				// where it rests, never below the TAP.
+				const bool rising = startShown && start.onScreen && !closing && !IsRectEmpty(&rest) && !IsRectEmpty(&parked)
+					&& sameSize(rest, parked) && sameSize(rect, rest) && rest.top < parked.top;
+				if (!rising) openAt = 0, openSeen = false;
+				// A menu Start never parked slides up where the TAP cannot see it, so the glass goes by the uncloak alone.
+				else if (start.unparked)
+				{
+					if (!openSeen) openAt = (anchorAt ? anchorAt : ms) + UncloakEarly, openSeen = true;
+				}
+				else
+				{
+					if (!openAt && anchorAt && ms - anchorAt < OpeningWait) openAt = anchorAt + UncloakEarly;
+					if (fresh && rect.top < parked.top && (openAt || fromBelow))
+					{
+						const double at = seenAt - OpenTime(static_cast<double>(parked.top - rect.top) / (parked.top - rest.top));
+						openAt = openSeen ? (std::min)(openAt, at) : at;
+						openSeen = true;
+					}
+				}
+				if (!opening) anchorAt = 0;
+				if (openAt)
+				{
+					LONG top = parked.top - std::lround(OpenShare(ms + frame - openAt) * (parked.top - rest.top));
+					if (!start.unparked) top = (std::min)(top, rect.top);
+					if (sameSize(last, rest)) top = (std::min)(top, last.top);
+					top = (std::max)(top, rest.top);
+					place = rest;
+					OffsetRect(&place, 0, top - rest.top);
+					if ((rect.top <= rest.top && !start.unparked) || ms - openAt > 1000) openAt = 0;
+				}
+				// Start slides its menu away the moment it loses the foreground, mostly while its UI thread is too busy for the
+				// TAP to see it, so the glass that went at once left the menu bare. Now the glass slides away on its own, the way
+				// Start's close goes, a frame ahead, and every frame the TAP does see sets its clock right.
+				if (closing && (!wasClosing || resumeSlide) && shown && startShown && !IsRectEmpty(&parked) && sameSize(last, parked) && last.top < parked.top)
+				{
+					slideAt = nativeCloseAt + CloseDelay;
+					slideFrom = last;
+					slideSeen = slideFrom.top;
+				}
+				if (slideAt)
+				{
+					const double travel = parked.top - slideFrom.top;
+					const double grows = std::exp(CloseLength / CloseEase) - 1;
+					if (start.onScreen && start.rect.top != slideSeen && start.rect.top > slideFrom.top && sameSize(start.rect, slideFrom))
+					{
+						slideSeen = start.rect.top;
+						slideAt = ms - CloseEase * std::log(1 + (slideSeen - slideFrom.top) / travel * grows);
+					}
+					const double progress = (std::exp((ms + frame - slideAt) / CloseEase) - 1) / grows;
+					if ((now == start.window && !closing) || start.cloaked || !start.onScreen || progress >= 1) slideAt = 0;
+					else
+					{
+						show = true;
+						place = slideFrom;
+						OffsetRect(&place, 0, static_cast<LONG>(std::lround(progress * travel)));
+						// A late frame of the TAP sets the clock back, but the glass never goes back up.
+						if (place.top < last.top) place = last;
+					}
 				}
 			}
 			// While cloaked, the glass waits where Start parks its menu, below the screen, so an opening only moves it.
@@ -672,25 +1110,52 @@ namespace StartGlass
 #endif
 				g_glassReturned = true;
 			}
+			// While waiting for the menu to settle, keep StartGlass cloaked BEFORE moving it to rest so DWM never flashes an empty frame.
+			// Keep StartGlass borderless (DWMWCP_DONOTROUND + DWMNCRP_DISABLED) while hidden or during StartLens so Windows 11
+			// never draws a 1px white CWindowBorder around the unrevealed Start area; enable DWMWCP_ROUND only once open at rest.
+			const bool cloakForWaiting = waitingForRest;
+			const bool wantOut = !cloakForWaiting && (show || (!IsRectEmpty(&place) && !MonitorFromRect(&place, MONITOR_DEFAULTTONULL)));
+			const bool wantBorderless = !show || waitingForRest || (lensController.Active() && !lensController.FinishingOpen() && !lensController.WaitingForHide());
+			if (!wantOut && out)
+			{
+				const BOOL cloak = TRUE;
+				DwmSetWindowAttribute(glass, DWMWA_CLOAK, &cloak, sizeof(cloak));
+				out = false;
+			}
+			if (wantBorderless != glassBorderless)
+			{
+				SetGlassBorderless(glass, wantBorderless);
+				glassBorderless = wantBorderless;
+			}
 			if (!IsRectEmpty(&place) && (!EqualRect(&place, &last) || g_glassReturned))
 			{
 				SetWindowPos(glass, HWND_TOPMOST, place.left, place.top, place.right - place.left, place.bottom - place.top, SWP_NOACTIVATE);
 				last = place;
 			}
 			g_glassReturned = false;
-			// Below every screen the glass can stay uncloaked, so an opening only has to move it.
-			const bool wantOut = show || (!IsRectEmpty(&last) && !MonitorFromRect(&last, MONITOR_DEFAULTTONULL));
-			if (wantOut != out)
+			if (wantOut && !out)
 			{
-				const BOOL cloak = !wantOut;
+				const BOOL cloak = FALSE;
 				DwmSetWindowAttribute(glass, DWMWA_CLOAK, &cloak, sizeof(cloak));
-				out = wantOut;
+				out = true;
 			}
-			if (show != shown || (show && GetWindowLongPtrW(glass, GWLP_USERDATA) != radius))
+			const bool readyForClose = motionOn && show && startShown && !closing && !hideStartMenu && !waitingForRest
+				&& keptThisOpen && reachedRestThisOpen && lensController.ReadyForClose(place, startScaleOf());
+			// Share the next token at rest so a XAML deactivation can commit the
+			// hide immediately, without a second trip through the dispatcher.
+			if (readyForClose && !closeArmed) armClose();
+			closeArmed = readyForClose;
+			const LONG_PTR packedUserData = PackGlassUserData(show ? radius : 0, hideStartMenu, false, 0)
+				| (readyForClose ? StartGlassCloseReadyBit : 0)
+				| (closeArmed || (hideStartMenu && lensController.ActiveClose()) ? StartCloseRequest(closeToken) : 0);
+			const LONG_PTR prevUserData = GetWindowLongPtrW(glass, GWLP_USERDATA);
+			if (show != shown || prevUserData != packedUserData)
 			{
-				// The TAPs read this to tell whether the glass shows, as the window itself always is out, and how round it is.
-				SetWindowLongPtrW(glass, GWLP_USERDATA, show ? radius : 0);
+				// The TAPs read this to tell whether the glass shows, its corner radius, and Start lens hide/open flags.
+				SetWindowLongPtrW(glass, GWLP_USERDATA, packedUserData);
 				shown = show;
+				if (((prevUserData ^ packedUserData) & (StartGlassHideBit | StartGlassLensOpenBit | StartGlassCloseReadyBit)) && start.wake)
+					SetEvent(start.wake);
 			}
 #ifdef FLUIDGLASS_LOGS
 			// Log builds only: each change in what the glass goes by, with where it is and who holds the foreground.
@@ -728,7 +1193,8 @@ namespace StartGlass
 			// which woke the wait at once and spun it, so paints wait for the next turn. At rest nothing needs the clock
 			// sooner than every half second (the setting, the TAPs' wake, a new Start), so the wait lasts 250 ms then.
 			const bool held = now && (now == start.window || now == search.window);
-			const bool hurry = shown || held || slideAt || anchorAt || openAt;
+			const bool lensBusy = waitingForRest || lensController.Active();
+			const bool hurry = shown || held || slideAt || anchorAt || openAt || lensBusy;
 			if (hurry != hurried)
 			{
 				if (hurry) timeBeginPeriod(1);
@@ -737,12 +1203,21 @@ namespace StartGlass
 				g_watchFast = hurry;
 				if (hurry) SetEvent(g_watchWake);
 			}
-			const bool moving = slideAt || anchorAt || openAt || ms - seenAt < 100;
-			HANDLE moved[3];
-			DWORD count{};
-			for (const auto& surface : surfaces) if (surface.moved) moved[count++] = surface.moved;
-			if (g_cloakChanged) moved[count++] = g_cloakChanged;
-			MsgWaitForMultipleObjects(count, moved, FALSE, !hurry ? 250 : moving ? 4 : 8, QS_ALLINPUT & ~QS_PAINT);
+			if (lensController.Active() && !lensController.WaitingForHide())
+			{
+				// Exact 1:1 vblank pacing during Start Open and Close so every rendered frame hits one DWM composition
+				// with zero dropped/stuttered backbuffers.
+				if (FAILED(DwmFlush())) Sleep(8);
+			}
+			else
+			{
+				const bool moving = slideAt || anchorAt || openAt || lensBusy || ms - seenAt < 100;
+				HANDLE moved[3];
+				DWORD count{};
+				for (const auto& surface : surfaces) if (surface.moved) moved[count++] = surface.moved;
+				if (g_cloakChanged) moved[count++] = g_cloakChanged;
+				MsgWaitForMultipleObjects(count, moved, FALSE, !hurry ? 250 : moving ? 4 : 8, QS_ALLINPUT & ~QS_PAINT);
+			}
 		}
 	}
 }

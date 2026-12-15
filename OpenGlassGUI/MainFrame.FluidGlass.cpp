@@ -2,7 +2,9 @@
 #include "MainFrame.hpp"
 #include "UiControls.hpp"
 #include "DwmSettings.hpp"
+#include "MotionSettings.hpp"
 #include <wx/clipbrd.h>
+#include <wx/choicdlg.h>
 #include <wx/tooltip.h>
 
 // Fluid Glass tab: refraction settings for the Direct3D renderer.
@@ -109,9 +111,9 @@ namespace OpenGlass
 			return DwmSettings::GetDword(userKey.get(), machineKey.get(), name, defaultValue);
 		}
 
-		void WriteFluidGlassDword(PCWSTR name, DWORD value)
+		bool WriteFluidGlassDword(PCWSTR name, DWORD value)
 		{
-			RegSetKeyValueW(HKEY_CURRENT_USER, DwmSettings::g_keyPath, name, REG_DWORD, &value, sizeof(value));
+			return RegSetKeyValueW(HKEY_CURRENT_USER, DwmSettings::g_keyPath, name, REG_DWORD, &value, sizeof(value)) == ERROR_SUCCESS;
 		}
 
 		void NotifyFluidGlassChange()
@@ -242,6 +244,75 @@ namespace OpenGlass
 		auto* dialogs = new wxCheckBox(panel, wxID_ANY, L"Also in the Open and Save dialogs of other apps");
 		dialogs->SetToolTip(L"Loads the same glass into any app that opens a file dialog. It runs inside that app, so leave it off if an app or game complains about injected code.");
 		generalGroup->Add(dialogs, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
+
+		auto* motion = new wxCheckBox(panel, wxID_ANY, L"Glass animations for File Explorer, Start and the taskbar");
+		motion->SetToolTip(L"File Explorer windows fold into their taskbar button when minimized, unfold from it when restored and draw together into a seam when closed. The Start menu opens and closes in the selected style, and the taskbar pills ripple. Off uses the Windows animations. Windows' own Animation effects setting turns them off too.");
+		generalGroup->Add(motion, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
+
+		auto* appMotion = new wxCheckBox(panel, wxID_ANY, L"Glass animations for app windows (experimental)");
+		appMotion->SetToolTip(MotionSettings::NativeBuild()
+			? L"Animate app windows and File Explorer in DWM using the selected style. Requires glass animations."
+			: L"Use the compatibility overlay for app windows. This pauses Windows window animations for the session.");
+		generalGroup->Add(appMotion, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
+
+		static constexpr PCWSTR names[]{
+			L"Liquid Glass Droplet", L"Chromatic Prism Sweep", L"Cracked Glass Shatter",
+			L"Birefringent RGB Split", L"Iridescent Film Unzip", L"Crystal Origami", L"Diamond Cut",
+			L"Tidal Curl", L"Silk Current", L"Frost Bloom", L"Amber Echo",
+			L"Opal Wings", L"Gyro Glass", L"Pearl Drift", L"Molten Gold"
+		};
+		static constexpr PCWSTR descriptions[]{
+			L"A glass droplet sinks into the taskbar.", L"A prism bends light into spectral highlights.",
+			L"Glass breaks into interlocking shards.", L"Three color planes separate and converge.",
+			L"An iridescent membrane opens along a glowing seam.", L"Glass panels fold into a diamond.",
+			L"Cut facets reflect spectral highlights.", L"The window rolls into a transparent cylinder.",
+			L"Optical fibers carry the image along separate curves.", L"Six branches of frost grow across the glass.",
+			L"Six amber reflections recede in depth.", L"Opalescent butterfly wings change color as they beat.",
+			L"Three glass rings turn on different axes.", L"Floating pearls magnify parts of the window.",
+			L"Softened glass flows into a pool of golden ripples."
+		};
+		static constexpr DWORD offsets[]{ 0, 7, 11, MotionSettings::StyleCount };
+		static_assert(std::size(names) == MotionSettings::StyleCount && std::size(names) == std::size(descriptions));
+		auto* motionStyleRow = new wxBoxSizer(wxHORIZONTAL);
+		auto* collection = new wxChoice(panel, wxID_ANY);
+		collection->SetName(L"Animation collection");
+		for (auto label : { L"Classic Glass", L"Fluid Collection", L"Signature Collection" })
+		{
+			collection->Append(label);
+		}
+		auto* motionStyle = new wxChoice(panel, wxID_ANY);
+		motionStyle->SetName(L"Animation style");
+		motionStyle->SetMinSize(FromDIP(wxSize(192, -1)));
+		motionStyleRow->Add(collection, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 5);
+		motionStyleRow->Add(motionStyle, 0, wxALIGN_CENTER_VERTICAL);
+		generalGroup->Add(motionStyleRow, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
+		auto* poolRow = new wxBoxSizer(wxHORIZONTAL);
+		auto* favorites = new wxButton(panel, wxID_ANY, L"Favorites (15)...");
+		auto* randomMotion = new wxCheckBox(panel, wxID_ANY, L"Random Motion");
+		randomMotion->SetToolTip(L"Pick from favorites on open or minimize. Close and restore use the matching style. An empty list shuffles all 15 styles. Choose at least two favorites for variety.");
+		poolRow->Add(favorites, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+		poolRow->Add(randomMotion, 0, wxALIGN_CENTER_VERTICAL);
+		generalGroup->Add(poolRow, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
+		auto loadMotion = [motion, collection, motionStyle, favorites, randomMotion]()
+		{
+			const DWORD id = MotionSettings::Style(ReadFluidGlassDword(L"FluidGlassMotionStyle", 0));
+			const int group = id < offsets[1] ? 0 : id < offsets[2] ? 1 : 2;
+			collection->SetSelection(group);
+			motionStyle->Clear();
+			for (DWORD i = offsets[group]; i < offsets[group + 1]; ++i)
+			{
+				motionStyle->Append(names[i]);
+			}
+			motionStyle->SetSelection(static_cast<int>(id - offsets[group]));
+			motionStyle->SetToolTip(descriptions[id]);
+			const DWORD pool = ReadFluidGlassDword(L"FluidGlassMotionFavorites", 0) & MotionSettings::AllStyles;
+			favorites->SetLabel(wxString::Format(L"Favorites (%d)...", std::popcount(pool)));
+			randomMotion->SetValue(ReadFluidGlassDword(L"FluidGlassMotionRandom", 0) != 0);
+			collection->Enable(motion->GetValue());
+			motionStyle->Enable(motion->GetValue());
+			favorites->Enable(motion->GetValue());
+			randomMotion->Enable(motion->GetValue());
+		};
 
 		auto* clearLight = new wxCheckBox(panel, wxID_ANY, L"Clear glass for File Explorer in light mode");
 		clearLight->SetToolTip(L"File Explorer windows in light mode get the same glass color as in dark mode, without the milky white layer. Its text halo, outline and colors keep the names readable. Other apps and Start follow Glass tint in light mode.");
@@ -683,7 +754,7 @@ namespace OpenGlass
 			LayoutWrappingPage(panel);
 		};
 
-		auto load = [rows, enabled, items, dialogs, clearLight, glint, shadowLift, clearPane, engrave, profile, realistic, showValue, showTextEffects]()
+		auto load = [rows, enabled, items, dialogs, motion, appMotion, loadMotion, clearLight, glint, shadowLift, clearPane, engrave, profile, realistic, showValue, showTextEffects]()
 		{
 			for (auto& row : *rows)
 			{
@@ -695,6 +766,10 @@ namespace OpenGlass
 			enabled->SetValue(ReadFluidGlassDword(L"FluidGlass", 0) != 0);
 			items->SetValue(ReadFluidGlassDword(L"FluidGlassItems", 1) != 0);
 			dialogs->SetValue(ReadFluidGlassDword(L"FluidGlassDialogs", 0) != 0);
+			motion->SetValue(ReadFluidGlassDword(L"FluidGlassMotion", 1) != 0);
+			appMotion->SetValue(MotionSettings::AppWindows(ReadFluidGlassDword));
+			appMotion->Enable(motion->GetValue());
+			loadMotion();
 			clearLight->SetValue(ReadFluidGlassDword(L"FluidGlassClearLight", 0) != 0);
 			glint->SetValue(ReadFluidGlassDword(L"FluidGlassExplorerGlint", 0) != 0);
 			shadowLift->SetValue(ReadFluidGlassDword(L"FluidGlassShadowLift", 0) != 0);
@@ -751,6 +826,100 @@ namespace OpenGlass
 		{
 			WriteFluidGlassDword(L"FluidGlassDialogs", dialogs->GetValue() ? 1 : 0);
 			SetStatusText(dialogs->GetValue() ? L"Dialog glass: on for dialogs opened from now on" : L"Dialog glass: off");
+		});
+
+		// File Explorer reads it about once a second, Start a few times a second while it is open.
+		motion->Bind(wxEVT_CHECKBOX, [this, motion, appMotion, loadMotion](wxCommandEvent&)
+		{
+			if (!WriteFluidGlassDword(L"FluidGlassMotion", motion->GetValue() ? 1 : 0))
+			{
+				motion->SetValue(ReadFluidGlassDword(L"FluidGlassMotion", 1) != 0);
+				appMotion->Enable(motion->GetValue());
+				loadMotion();
+				SetStatusText(L"Could not save the animation setting.");
+				return;
+			}
+			appMotion->Enable(motion->GetValue());
+			loadMotion();
+			SetStatusText(motion->GetValue() ? L"Glass animations: on" : L"Glass animations: off");
+		});
+
+		// The taskbar helper reads it once a second.
+		appMotion->Bind(wxEVT_CHECKBOX, [this, appMotion](wxCommandEvent&)
+		{
+			const auto key = MotionSettings::NativeBuild() ? L"FluidGlassWindowDroplet" : L"FluidGlassAppMotion";
+			if (!WriteFluidGlassDword(key, appMotion->GetValue() ? 1 : 0))
+			{
+				appMotion->SetValue(MotionSettings::AppWindows(ReadFluidGlassDword));
+				SetStatusText(L"Could not save the app window animation setting.");
+				return;
+			}
+			SetStatusText(appMotion->GetValue() ? L"Glass animations for app windows: on" : L"Glass animations for app windows: off");
+		});
+
+		auto saveMotion = [this, loadMotion](PCWSTR name, DWORD value, const wxString& status)
+		{
+			const bool saved = WriteFluidGlassDword(name, value);
+			loadMotion();
+			if (saved)
+			{
+				NotifyFluidGlassChange();
+				SetStatusText(status);
+			}
+			else
+			{
+				SetStatusText(L"Could not save the animation setting.");
+			}
+		};
+		auto selectMotion = [collection, motionStyle, saveMotion](wxCommandEvent& event)
+		{
+			const int group = collection->GetSelection();
+			const int index = event.GetEventObject() == collection ? 0 : motionStyle->GetSelection();
+			if (group < 0 || group > 2 || index < 0 || static_cast<DWORD>(index) >= offsets[group + 1] - offsets[group])
+			{
+				return;
+			}
+			const DWORD id = offsets[group] + index;
+			saveMotion(L"FluidGlassMotionStyle", id, wxString(L"Selected style: ") + names[id]);
+		};
+		collection->Bind(wxEVT_CHOICE, selectMotion);
+		motionStyle->Bind(wxEVT_CHOICE, selectMotion);
+		favorites->Bind(wxEVT_BUTTON, [this, saveMotion](wxCommandEvent&)
+		{
+			const DWORD pool = ReadFluidGlassDword(L"FluidGlassMotionFavorites", 0) & MotionSettings::AllStyles;
+			wxArrayString choices;
+			wxArrayInt selected;
+			for (DWORD i = 0; i < MotionSettings::StyleCount; ++i)
+			{
+				choices.Add(names[i]);
+				if (pool & (1u << i))
+				{
+					selected.Add(static_cast<int>(i));
+				}
+			}
+			wxMultiChoiceDialog picker(this, L"Choose styles for Random Motion. Choose two or more for variety, or clear all to shuffle all 15.", L"Favorite animations", choices);
+			picker.SetSelections(selected);
+			if (picker.ShowModal() == wxID_OK)
+			{
+				DWORD mask{};
+				for (int index : picker.GetSelections())
+				{
+					if (static_cast<DWORD>(index) < MotionSettings::StyleCount)
+					{
+						mask |= 1u << index;
+					}
+				}
+				saveMotion(L"FluidGlassMotionFavorites", mask, std::popcount(mask) == 1 ? L"Only one favorite. Add another for variety." :
+					mask ? L"Favorites updated." : L"Random Motion will shuffle all 15 styles.");
+			}
+		});
+		randomMotion->Bind(wxEVT_CHECKBOX, [randomMotion, saveMotion](wxCommandEvent&)
+		{
+			const bool on = randomMotion->GetValue();
+			const DWORD pool = ReadFluidGlassDword(L"FluidGlassMotionFavorites", 0) & MotionSettings::AllStyles;
+			saveMotion(L"FluidGlassMotionRandom", on ? 1 : 0, !on ? L"Random Motion off." :
+				std::popcount(pool) == 1 ? L"Only one favorite. Add another for variety." :
+				pool ? L"Random Motion uses your favorites." : L"Random Motion uses all 15 styles.");
 		});
 
 		glint->Bind(wxEVT_CHECKBOX, [glint](wxCommandEvent&)

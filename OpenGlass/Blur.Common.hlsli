@@ -97,6 +97,66 @@ float2 LgLight()
 	return fgDpi.zw;
 }
 
+// Liquid surface wave on a floating taskbar pill (fgLimit.y > 0.5 && fgClearPane.x > 0.5).
+// fgClearPane carries { kind, phase, anchorLocalX, topPad } in logical pixels.
+// Matches GlassMotion.hlsl's DockFold (1), DockSeam (2), DockLens Open (3) and Close (4).
+void LgPillWave(float2 p, float4 rect, out float topPad, out float dy, out float light)
+{
+	topPad = 0.0f;
+	dy = 0.0f;
+	light = 0.0f;
+	[branch] if (fgLimit.y > 0.5f && fgClearPane.x > 0.5f)
+	{
+		topPad = fgClearPane.w;
+		int kind = (int)(fgClearPane.x + 0.5f);
+		if (kind >= 1 && kind <= 4)
+		{
+			float t = saturate(fgClearPane.y);
+			float dx = (p.x - rect.x) - fgClearPane.z;
+			float pillH = max(rect.w - (rect.y + topPad), 12.0f);
+			float hScale = min(1.0f, pillH / 34.0f);
+			float ends = smoothstep(0.0f, 12.0f, min(p.x - rect.x, rect.z - p.x));
+			float shift = 0.0f;
+			float glow = 0.0f;
+			if (kind == 1)
+			{
+				// Fold (minimize): dip under icon then twin outward crests.
+				float pressure = smoothstep(0.0f, 1.0f, t / 0.36f) * (1.0f - smoothstep(0.0f, 1.0f, (t - 0.39f) / 0.41f));
+				float release = smoothstep(0.0f, 1.0f, (t - 0.38f) / 0.18f) * (1.0f - smoothstep(0.0f, 1.0f, (t - 0.76f) / 0.24f));
+				float d0 = dx / 30.0f;
+				float d1 = dx / 28.0f;
+				float df = (abs(dx) - 9.0f - 170.0f * max(0.0f, t - 0.38f)) / 13.0f;
+				float front = exp(-df * df);
+				shift = 10.0f * exp(-d0 * d0) * pressure - 5.0f * front * release;
+				glow = exp(-d1 * d1) * pressure + front * release;
+			}
+			else if (kind == 2)
+			{
+				// Seam (close): twin outward crests from closed app's icon.
+				float w = sin(3.14159265f * t);
+				float df = (abs(dx) - 5.0f - 124.0f * t) / 14.0f;
+				float crest = w * exp(-df * df);
+				shift = -8.5f * crest;
+				glow = crest;
+			}
+			else
+			{
+				// Start open (3) / close (4): bulge over Start button + travelling rightward crest.
+				float pPhase = kind == 4 ? (1.0f - t) : t;
+				float w = sin(3.14159265f * t);
+				float d0 = dx / 26.0f;
+				float df = (dx - 8.0f - 140.0f * pPhase) / 19.0f;
+				float core = w * exp(-d0 * d0);
+				float crest = w * exp(-df * df);
+				shift = -9.0f * core - 4.5f * crest;
+				glow = core + 0.75f * crest;
+			}
+			dy = shift * hScale * ends;
+			light = glow * ends;
+		}
+	}
+}
+
 // Depth inside the glass outline in logical pixels, at a point p in logical pixels; zero on the outline.
 // Each contour at depth t is the outline shrunk by t with its corner radius grown to r + t.
 // Plain distance keeps the corner radius shrinking to zero, so with a bezel wider than the
@@ -109,6 +169,12 @@ float2 LgLight()
 float LgDepth(float2 p)
 {
 	float4 rect = fgRect / LgK();
+	float topPad, waveDy, waveLight;
+	LgPillWave(p, rect, topPad, waveDy, waveLight);
+	rect.y += topPad;
+	float baseH = max(rect.w - rect.y, 4.0f);
+	float curH = max(baseH - waveDy, 4.0f);
+	p.y = rect.w - (rect.w - p.y) * (baseH / curH);
 	float2 halfSize = (rect.zw - rect.xy) * 0.5f;
 	float shortHalf = min(halfSize.x, halfSize.y);
 	float r = min(fgTex.z / LgK(), shortHalf);
@@ -136,15 +202,58 @@ float LgDepth(float2 p)
 // one pixel outside its outline and the blend keeps the back buffer in the corners.
 float LgMask(float2 p)
 {
+	float result = 1.0f;
 	if (fgLimit.y < 0.5f)
 	{
-		return 1.0f;
+		// StartLens (kind == 5): expanding elliptical lens reveal on StartGlass.
+		[branch] if (fgClearPane.x > 4.5f)
+		{
+			float k = LgK();
+			float2 pl = p / k;
+			float4 rect = fgRect / k;
+			float t = saturate(fgClearPane.y);
+			float2 a = float2(rect.x + fgClearPane.z, rect.w + 8.0f);
+			float2 farC = float2(max(a.x - rect.x, rect.z - a.x), a.y - rect.y);
+			float rad = (length(float2(farC.x * 0.82f, farC.y)) + 10.0f) * smoothstep(0.0f, 1.0f, t);
+			float2 q = pl - a;
+			q.x *= 0.82f;
+			float ellipseMask = saturate((rad - length(q)) * k + 0.5f);
+			// Keep StartGlass's rounded corners intact when blending with m_blendStatePill.
+			float2 hs = (rect.zw - rect.xy) * 0.5f;
+			float cr = min(fgTex.z / k, min(hs.x, hs.y));
+			float2 rq = abs(pl - (rect.xy + rect.zw) * 0.5f) - hs + cr;
+			float rectMask = saturate(0.5f - (length(max(rq, 0.0f)) + min(max(rq.x, rq.y), 0.0f) - cr) * k);
+			result = ellipseMask * rectMask;
+		}
+		return result;
 	}
-	float2 halfSize = (fgRect.zw - fgRect.xy) * 0.5f;
-	float r = min(fgTex.z, min(halfSize.x, halfSize.y));
-	float2 q = abs(p - (fgRect.xy + fgRect.zw) * 0.5f) - halfSize + r;
-	float outside = length(max(q, 0.0f)) + min(max(q.x, q.y), 0.0f) - r;
-	return saturate(0.5f - outside);
+	[branch] if (fgClearPane.x > 0.5f)
+	{
+		float k = LgK();
+		float2 pl = p / k;
+		float4 rect = fgRect / k;
+		float topPad, waveDy, waveLight;
+		LgPillWave(pl, rect, topPad, waveDy, waveLight);
+		rect.y += topPad;
+		float baseH = max(rect.w - rect.y, 4.0f);
+		float curH = max(baseH - waveDy, 4.0f);
+		float scaleY = baseH / curH;
+		pl.y = rect.w - (rect.w - pl.y) * scaleY;
+		float2 halfSize = (rect.zw - rect.xy) * 0.5f;
+		float r = min(fgTex.z / k, min(halfSize.x, halfSize.y));
+		float2 q = abs(pl - (rect.xy + rect.zw) * 0.5f) - halfSize + r;
+		float outside = (length(max(q, 0.0f)) + min(max(q.x, q.y), 0.0f) - r) * k / max(scaleY, 1.0f);
+		result = saturate(0.5f - outside);
+	}
+	else
+	{
+		float2 halfSize = (fgRect.zw - fgRect.xy) * 0.5f;
+		float r = min(fgTex.z, min(halfSize.x, halfSize.y));
+		float2 q = abs(p - (fgRect.xy + fgRect.zw) * 0.5f) - halfSize + r;
+		float outside = length(max(q, 0.0f)) + min(max(q.x, q.y), 0.0f) - r;
+		result = saturate(0.5f - outside);
+	}
+	return result;
 }
 // Bezel height from the outer edge (u = 0) to the flat top (u = 1).
 float LgConvex(float u)
@@ -639,7 +748,7 @@ LgMolten LgMoltenAt(float2 q)
 float LgPaneWeight(float2 p)
 {
 	float weight = 0.0f;
-	[branch] if (fgLimit.w > 0.5f && all(fgClearPane.zw > fgClearPane.xy))
+	[branch] if (fgLimit.y < 0.5f && fgLimit.w > 0.5f && all(fgClearPane.zw > fgClearPane.xy))
 	{
 		float4 rect = fgRect / LgK();
 		float2 extent = rect.zw - rect.xy;
@@ -1216,7 +1325,8 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	// The bezel ends on the flat top at the latest where the glass is deepest. A wider bezel than
 	// half of a short glass (a 48 px pill) left a slope at the middle, whose normal flips there,
 	// so the refraction tore along a line at half height.
-	float2 halfSize = (rect.zw - rect.xy) * 0.5f;
+	float pillPad = (fgLimit.y > 0.5f && fgClearPane.x > 0.5f) ? fgClearPane.w : 0.0f;
+	float2 halfSize = (rect.zw - float2(rect.x, rect.y + pillPad)) * 0.5f;
 	float shortHalf = max(min(halfSize.x, halfSize.y), 1.0f);
 	float bezel = clamp(fgOptics.y, 1.0f, shortHalf);
 	float d = -max(LgDepth(p), 0.0f);
@@ -1232,7 +1342,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	// Concave and Fresnel follow the same rule with 300 px in place of the bezel: from a glass 600 px high on they
 	// keep the slope they have there. Smaller glass, the taskbar too, keeps one thickness of rise.
 	float rise = fgOptics.z * (profile == 3 ? span / bezel : max(span / LgWholeSpan, 1.0f));
-	float2 center = (rect.xy + rect.zw) * 0.5f;
+	float2 center = (float2(rect.x, rect.y + pillPad) + rect.zw) * 0.5f;
 	// Past the curve the glass is flat: the normal points straight up, nothing refracts and the rim catches no light.
 	// Those are the values the optics below produce there, so skipping them leaves every output bit unchanged.
 	float2 n = 0, N = float2(0.0f, 1.0f), pg = 0, pr = 0, pb = 0;
@@ -1464,11 +1574,30 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 		pg = clamp(pg - frost * 1.75f, -reach, reach);
 	}
 
+	// StartLens (kind == 5): subtle radial lens refraction along the advancing elliptical arc.
+	[branch] if (fgLimit.y < 0.5f && fgClearPane.x > 4.5f)
+	{
+		float t = saturate(fgClearPane.y);
+		float2 a = float2(rect.x + fgClearPane.z, rect.w + 8.0f);
+		float2 farC = float2(max(a.x - rect.x, rect.z - a.x), a.y - rect.y);
+		float rad = (length(float2(farC.x * 0.82f, farC.y)) + 10.0f) * smoothstep(0.0f, 1.0f, t);
+		float2 dVec = p - a;
+		float2 q = float2(dVec.x * 0.82f, dVec.y);
+		float e = length(q);
+		float2 dir = dVec / max(length(dVec), 1.0f);
+		float pulse = sin(3.14159265f * t);
+		float band = exp(-pow((e - rad) / 22.0f, 2.0f)) * pulse;
+		float2 shift = -dir * (11.0f * band);
+		pg = clamp(pg + shift, -limit, limit);
+		pr = clamp(pr + shift * 0.90f, -limit, limit);
+		pb = clamp(pb + shift * 1.12f, -limit, limit);
+	}
+
 	// The three channels bend alike on the flat top and without dispersion. There one set of taps serves them all.
 	// The taps use SampleLevel to stay legal inside the branch. The textures have a single mip, so they read the same.
 	// Frosted glass blurs too wide for dispersion to show, and it covers the clear pane as well.
 	bool split = profile != 11 && (any(pr != pg) || any(pb != pg));
-	float paneWeight = profile == 11 ? 0.0f : LgPaneWeight(p);
+	float paneWeight = (profile == 11 || fgLimit.y > 0.5f || fgClearPane.x > 1.5f) ? 0.0f : LgPaneWeight(p);
 	[branch] if (paneWeight > 0.0f)
 	{
 		// Take the clear sample at the same refracted coordinates as the ordinary glass.
@@ -1772,6 +1901,34 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	bool lineOnly = profile == 2 || profile == 10;
 	float rimLine = lineOnly ? max(exp(d / 6.0f), ribTop) : 1.0f;
 	rimLight = ((1.0f - N.y) * facing * fgRim.x * rimWeight * rimLine).xxx;
+	[branch] if (fgLimit.y > 0.5f && fgClearPane.x > 0.5f && fgClearPane.x < 4.5f)
+	{
+		float topPad, waveDy, waveLight;
+		LgPillWave(p, rect, topPad, waveDy, waveLight);
+		float topDist = (p.y - (rect.y + topPad + waveDy) - 1.6f) / 2.2f;
+		float waveRim = exp(-topDist * topDist);
+		rimLight += float3(0.74f, 0.87f, 1.0f) * (waveRim * waveLight * 0.85f) * saturate(background.a);
+	}
+	[branch] if (fgLimit.y < 0.5f && fgClearPane.x > 4.5f)
+	{
+		// StartLens: dual-lobe luminous chromatic glass rim along BOTH the expanding arc and the rounded outer edges.
+		float t = saturate(fgClearPane.y);
+		float2 a = float2(rect.x + fgClearPane.z, rect.w + 8.0f);
+		float2 farC = float2(max(a.x - rect.x, rect.z - a.x), a.y - rect.y);
+		float rad = (length(float2(farC.x * 0.82f, farC.y)) + 10.0f) * smoothstep(0.0f, 1.0f, t);
+		float2 q = p - a;
+		q.x *= 0.82f;
+		float arcDist = max(rad - length(q), 0.0f);
+		float2 hs = (rect.zw - rect.xy) * 0.5f;
+		float cr = min(fgTex.z / LgK(), min(hs.x, hs.y));
+		float2 rq = abs(p - (rect.xy + rect.zw) * 0.5f) - hs + cr;
+		float rectDist = max(-(length(max(rq, 0.0f)) + min(max(rq.x, rq.y), 0.0f) - cr), 0.0f);
+		float bd = min(arcDist, rectDist);
+		float pulse = sin(3.14159265f * t);
+		float core = exp(-pow(bd / 2.1f, 2.0f));
+		float halo = exp(-pow(bd / 8.5f, 2.0f));
+		rimLight += (float3(0.92f, 0.96f, 1.0f) * core * 0.88f + float3(0.50f, 0.66f, 1.0f) * halo * 0.48f) * pulse * saturate(background.a);
+	}
 	[branch] if (conv[0].w > 0.5f)
 	{
 		// The existing refracted sample carries the local backdrop colour.

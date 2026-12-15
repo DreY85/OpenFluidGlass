@@ -4,6 +4,7 @@
 
 #include "resource.h"
 #include "OpenGlassVersion.h"
+#include "../Common/MotionAtlas.rc"
 
 #define APSTUDIO_READONLY_SYMBOLS
 /////////////////////////////////////////////////////////////////////////////
@@ -82,6 +83,10 @@ IDR_RCDATA_BLUR_PS_BLURH RCDATA                  "Blur.PS_BlurH.cso"
 IDR_RCDATA_BLUR_PS_BLURV RCDATA                  "Blur.PS_BlurV.cso"
 
 IDR_RCDATA_BLUR_PS_BLURV_VISTA RCDATA                  "Blur.PS_BlurV_Vista.cso"
+
+IDR_RCDATA_WINDOWDROPLET_VS RCDATA                  "WindowDroplet.VS.cso"
+
+IDR_RCDATA_WINDOWDROPLET_PS RCDATA                  "WindowDroplet.PS.cso"
 
 #endif    // Neutral (Default) resources
 /////////////////////////////////////////////////////////////////////////////

@@ -16,6 +16,8 @@
     <ClInclude Include="Architecture\Legacy\GlassEffectBrush.hpp"><Filter>Architecture\Legacy\Header Files</Filter></ClInclude>
     <ClInclude Include="Architecture\Legacy\GlassIntegrity.hpp"><Filter>Architecture\Legacy\Header Files</Filter></ClInclude>
     <ClInclude Include="Architecture\Legacy\GlassKernel.hpp"><Filter>Architecture\Legacy\Header Files</Filter></ClInclude>
+    <ClInclude Include="Architecture\Legacy\WindowDropletRealizer.hpp"><Filter>Architecture\Legacy\Header Files</Filter></ClInclude>
+    <ClInclude Include="Architecture\Legacy\WindowMotionHandler.hpp"><Filter>Architecture\Legacy\Header Files</Filter></ClInclude>
     <ClInclude Include="Architecture\Legacy\GlassReflectionBrush.hpp"><Filter>Architecture\Legacy\Header Files</Filter></ClInclude>
     <ClInclude Include="Architecture\Legacy\ReflectionRealizer.hpp"><Filter>Architecture\Legacy\Header Files</Filter></ClInclude>
     <ClInclude Include="Architecture\Legacy\uDwmProjection.hpp"><Filter>Architecture\Legacy\Header Files</Filter></ClInclude>
@@ -37,6 +39,8 @@
     <ClCompile Include="Architecture\Legacy\GlassReflectionBrush.cpp"><Filter>Architecture\Legacy\Source Files</Filter></ClCompile>
     <ClCompile Include="Architecture\Legacy\GlassReflectionHandler.cpp"><Filter>Architecture\Legacy\Source Files</Filter></ClCompile>
     <ClCompile Include="Architecture\Legacy\GlassRenderer.cpp"><Filter>Architecture\Legacy\Source Files</Filter></ClCompile>
+    <ClCompile Include="Architecture\Legacy\WindowDropletRealizer.cpp"><Filter>Architecture\Legacy\Source Files</Filter></ClCompile>
+    <ClCompile Include="Architecture\Legacy\WindowMotionHandler.cpp"><Filter>Architecture\Legacy\Source Files</Filter></ClCompile>
     <ClCompile Include="Architecture\Legacy\OpenGlass.cpp"><Filter>Architecture\Legacy\Source Files</Filter></ClCompile>
     <ClCompile Include="Architecture\Legacy\ReflectionRealizer.cpp"><Filter>Architecture\Legacy\Source Files</Filter></ClCompile>
   </ItemGroup>

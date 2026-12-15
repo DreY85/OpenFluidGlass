@@ -1477,6 +1477,46 @@
       "type": "void (*)(CAnimatedGlassSheet*)"
     },
     {
+      "name": "Symbol_CTopLevelWindow3D_EnsureRenderData",
+      "id": "CTopLevelWindow3D::EnsureRenderData",
+      "bindings": [
+        {
+          "symbol_names": [
+            "private: long __cdecl CTopLevelWindow3D::EnsureRenderData(void) __ptr64"
+          ],
+          "min_inclusive": {
+            "build": 26100,
+            "revision": 10068
+          },
+          "max_exclusive": null
+        }
+      ],
+      "requirement": "optional",
+      "kind": "raw",
+      "type": "HRESULT (*)(CTopLevelWindow3D*)",
+      "notes": "Window open, close and minimize animations run in CTopLevelWindow3D, not in CAnimatedTransitionVisual. This function builds the animated window's render data once, while the instruction list is empty: PushTransform(the CMatrixTransformProxy that UpdateAnimatedResources updates every frame), PushTransform(a CScaleTransformProxy set to 1 / width, 1 / height of GetRelativeWindowRect) unless the byte at +0x238 is set, DrawBitmap(the window's CCachedVisualImage), then one Pop per push. StopAnimation empties the list with ClearInstructions. Its only direct caller is CTopLevelWindow3D::ValidateVisual, which then sends the render data through CRenderDataVisual::ValidateVisual; after the call that caller uses only eax and the nonvolatile rbx and rdi on every path, and no instruction takes this function's address. It runs inside CContainerVisual::RenderRecursive while the parent's visual collection is being walked, so a detour must not change the visual tree. AddInstruction only appends, AddRefs and marks the whole render data dirty, so the list may be reordered before it is sent. Checked by disassembly on uDWM 26100.10068 (OS build 26300)."
+    },
+    {
+      "name": "Symbol_CSecondaryWindowRepresentation_GetRelativeWindowRect",
+      "id": "CSecondaryWindowRepresentation::GetRelativeWindowRect",
+      "bindings": [
+        {
+          "symbol_names": [
+            "public: struct tagRECT __cdecl CSecondaryWindowRepresentation::GetRelativeWindowRect(void)const __ptr64"
+          ],
+          "min_inclusive": {
+            "build": 26100,
+            "revision": 10068
+          },
+          "max_exclusive": null
+        }
+      ],
+      "requirement": "optional",
+      "kind": "raw",
+      "type": "RECT* (*)(const CSecondaryWindowRepresentation*, RECT*)",
+      "notes": "Returns the RECT through the hidden result pointer, which follows this (rcx) in rdx, and returns that pointer in rax. The rectangle is the window inside its representation (a SIZE at +0x50 less the MARGINS at +0x58). CTopLevelWindow3D::EnsureRenderData calls it this way to scale the window bitmap. Checked by disassembly on uDWM 26100.10068 (OS build 26300)."
+    },
+    {
       "name": "Symbol_CGlassColorizationParameters_AdjustWindowColorization",
       "id": "CGlassColorizationParameters::AdjustWindowColorization",
       "bindings": [
@@ -1674,6 +1714,71 @@
     }
   ],
   "layouts": [
+    {
+      "name": "CTopLevelWindow3D_AnimationType",
+      "id": "CTopLevelWindow3D.AnimationType",
+      "kind": "field",
+      "type": "int",
+      "cases": [
+        {
+          "offset": "0x150",
+          "otherwise": true
+        }
+      ],
+      "notes": "CTopLevelWindow3D::StartAnimation(WindowAnimationType) stores its argument here; OnZOrderUpdated and ShowWindow read it back. CTopLevelWindow3D::ShowWindow passes 1 for an animated show (a window opening), BeginDestroySprite passes 6 (closing) and OnWindowStyleUpdated passes 3 (minimizing). For a window leaving the minimized state OnWindowStyleUpdated sets the byte at +0x1E8, and the next CTopLevelWindow3D::ValidateVisual calls StartAnimation(5) (restoring) before EnsureRenderData. Maximize transitions come through StartAnimationForMoveResizeTransition (ConvertShellTransitionToAnimationType) with other values. Read only inside the EnsureRenderData hook, which binds from uDWM 26100.10068. Checked by disassembly on uDWM 26100.10068 (OS build 26300)."
+    },
+    {
+      "name": "CTopLevelWindow3D_WindowData",
+      "id": "CTopLevelWindow3D.WindowData",
+      "kind": "field",
+      "type": "CWindowData*",
+      "cases": [
+        {
+          "offset": "0x120",
+          "otherwise": true
+        }
+      ],
+      "notes": "StartAnimation passes [[this + 0x120] + 0x28] (CWindowData.Hwnd) to GetWindowMinimizeRect. UpdateAnimatedResources adds [[this + 0x120] + 0x30] and [+ 0x34] (CWindowData.WindowRect left and top) to GetRelativeWindowRect's left and top for the animated matrix, and passes [[this + 0x120] + 0x1B8] (the CTopLevelWindow) to GetDpiAdjustedFloatCornerRadius. So the render data draws in desktop coordinates, the window's picture at WindowRect.left + relative.left, WindowRect.top + relative.top. Read only inside the EnsureRenderData hook, which binds from uDWM 26100.10068. Checked by disassembly on uDWM 26100.10068 (OS build 26300)."
+    },
+    {
+      "name": "CTopLevelWindow3D_MinimizeRect",
+      "id": "CTopLevelWindow3D.MinimizeRect",
+      "kind": "field",
+      "type": "RECT",
+      "cases": [
+        {
+          "offset": "0x100",
+          "otherwise": true
+        }
+      ],
+      "notes": "StartAnimation, when (type - 3) & ~2 is 0 (types 3 minimizing and 5 restoring), passes this + 0x100 as the RECT out pointer of user32 GetWindowMinimizeRect, then IsRectEmpty and GetFinalMinRect on it. It holds the window's taskbar button in desktop coordinates, the same space as CWindowData.WindowRect: StartAnimation subtracts the window's position from it for the minimize translation. Only filled for types 3 and 5; it is the only GetWindowMinimizeRect call in uDWM. Read only inside the EnsureRenderData hook, which binds from uDWM 26100.10068. Checked by disassembly on uDWM 26100.10068 (OS build 26300)."
+    },
+    {
+      "name": "CTopLevelWindow3D_SecondaryWindowRepresentation",
+      "id": "CTopLevelWindow3D.SecondaryWindowRepresentation",
+      "kind": "field",
+      "type": "CSecondaryWindowRepresentation*",
+      "cases": [
+        {
+          "offset": "0x128",
+          "otherwise": true
+        }
+      ],
+      "notes": "EnsureSecondaryWindowRepresentation passes this + 0x128 as the out pointer of CSecondaryWindowRepresentation::Create; EnsureRenderData reads it for GetRelativeWindowRect and CreateCVIForAnimation. Read only inside the EnsureRenderData hook, which binds from uDWM 26100.10068. Checked by disassembly on uDWM 26100.10068 (OS build 26300)."
+    },
+    {
+      "name": "CSecondaryWindowRepresentation_WindowSize",
+      "id": "CSecondaryWindowRepresentation.WindowSize",
+      "kind": "field",
+      "type": "SIZE",
+      "cases": [
+        {
+          "offset": "0x50",
+          "otherwise": true
+        }
+      ],
+      "notes": "CSecondaryWindowRepresentation::GetRelativeWindowRect passes this + 0x50 as the SIZE and this + 0x58 as the MARGINS of s_GetRelativeWindowRect(const SIZE&, const MARGINS&), which returns { margins.cxLeftWidth, margins.cyTopHeight, size.cx - margins.cxRightWidth, size.cy - margins.cyBottomHeight }. When the window's picture includes its shadow the margins are negative (logged: -64, -32 and a rectangle of -64, -32, 1504, 849), so the window itself covers 0, 0 to size.cx, size.cy of that rectangle. Read only inside the EnsureRenderData hook, which binds from uDWM 26100.10068. Checked by disassembly on uDWM 26100.10068 (OS build 26300)."
+    },
     {
       "name": "CBaseObject_ReferenceCount",
       "id": "CBaseObject.ReferenceCount",

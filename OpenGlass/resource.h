@@ -25,12 +25,14 @@
 #define IDR_RCDATA_BLUR_PS_BLURH        117
 #define IDR_RCDATA_BLUR_PS_BLURV        118
 #define IDR_RCDATA_BLUR_PS_BLURV_VISTA  119
+#define IDR_RCDATA_WINDOWDROPLET_VS     120
+#define IDR_RCDATA_WINDOWDROPLET_PS     121
 
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        120
+#define _APS_NEXT_RESOURCE_VALUE        122
 #define _APS_NEXT_COMMAND_VALUE         40001
 #define _APS_NEXT_CONTROL_VALUE         1001
 #define _APS_NEXT_SYMED_VALUE           101

@@ -376,6 +376,26 @@
       "kind": "projected_variable"
     },
     {
+      "name": "Symbol_CDesktopTree_vftable",
+      "id": "CDesktopTree::`vftable'",
+      "bindings": [
+        {
+          "symbol_names": [
+            "const CDesktopTree::`vftable'"
+          ],
+          "min_inclusive": {
+            "build": 26100,
+            "revision": 10068
+          },
+          "max_exclusive": null
+        }
+      ],
+      "requirement": "optional",
+      "target": "&CDesktopTree::vftable",
+      "kind": "projected_variable",
+      "notes": "Tells the desktop's visual tree from the others CDrawingContext::DrawVisualTree draws, such as the tree of a window's cached picture (CCachedVisualImage::CCachedTarget::Update). Without it every tree counts as the desktop's. From 26100.10068, as the window droplet bindings in udwm.json, so the catalogued images keep their resolution contracts."
+    },
+    {
       "name": "Symbol_CSolidColorLegacyMilBrush_vftable",
       "id": "CSolidColorLegacyMilBrush::`vftable'",
       "bindings": [

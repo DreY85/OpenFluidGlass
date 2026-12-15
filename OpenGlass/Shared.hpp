@@ -75,6 +75,25 @@ namespace OpenGlass::Shared
 	// Realistic glass: the green of the glass toward its edge, the Fresnel reflection and slow swells, on every shape.
 	inline bool g_realisticGlass{ true };
 	inline TaskbarGlass::Settings g_taskbarGlass{};
+	// Window droplets (FluidGlassWindowDroplet). WindowMotionHandler draws them and CustomThemeAtlasLoader keeps DWM's
+	// own animation running under them, so both take the lengths from here. FluidGlassWindowDropletMs is the open; the
+	// others keep the proportions approved in the live preview: open 500, close 515, minimize 545, restore 515.
+	// The default open is 400 ms (close and restore 412, minimize 436).
+	// animationType is CTopLevelWindow3D::WindowAnimationType: 1 open, 3 minimize, 5 restore, 6 close.
+	constexpr DWORD c_windowDropletDefaultMs{ 400 };
+	inline DWORD GetWindowDropletMs(int animationType, DWORD openMs) noexcept
+	{
+		DWORD share{ 500 };
+		if (animationType == 3)
+		{
+			share = 545;
+		}
+		else if (animationType == 5 || animationType == 6)
+		{
+			share = 515;
+		}
+		return static_cast<DWORD>((static_cast<ULONGLONG>(openMs) * share + 250) / 500);
+	}
 
 	inline D2D1_COLOR_F g_color{};
 	inline D2D1_COLOR_F g_colorInactive{};

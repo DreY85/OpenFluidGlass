@@ -302,6 +302,28 @@ const
 function MoveFileExNoTarget(lpExistingFileName: String; lpNewFileName: Cardinal; dwFlags: Cardinal): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall';
 
+const
+  SPI_SETANIMATION = $0049;
+  SPIF_SENDCHANGE = 2;
+
+// pvParam is an ANIMATIONINFO: cbSize (8) in the low half, iMinAnimate in the high half.
+function SystemParametersInfoAnimation(uiAction: Cardinal; uiParam: Cardinal; var pvParam: Int64; fWinIni: Cardinal): Boolean;
+  external 'SystemParametersInfoW@user32.dll stdcall';
+
+// While its glass animations run, the taskbar host pauses Windows' own window animations for the session only. The
+// user's choice stays in their profile, so this brings it back now instead of at the next sign-in. Missing means on.
+procedure RestoreWindowAnimations;
+var
+  Saved: String;
+  Info: Int64;
+begin
+  if RegQueryStringValue(HKCU, 'Control Panel\Desktop\WindowMetrics', 'MinAnimate', Saved) and (Trim(Saved) = '0') then
+    Exit;
+  Info := $100000008;
+  if not SystemParametersInfoAnimation(SPI_SETANIMATION, 8, Info, SPIF_SENDCHANGE) then
+    Log('Could not turn the Windows window animations back on.');
+end;
+
 // File Explorer keeps itemglass.dll and ExplorerBlurMica.dll loaded, so they cannot be overwritten. A loaded DLL can
 // still be renamed: the running Explorer keeps using the renamed file, the new one is copied in its place, and the
 // next Explorer start loads it. Old copies are deleted here once nothing has them loaded, or at the next restart.
@@ -623,7 +645,8 @@ begin
     'FluidGlassSoftness', 'FluidGlassItems', 'FluidGlassDialogs', 'FluidGlassClearLight', 'FluidGlassLightTint', 'FluidGlassGrain', 'FluidGlassGrainLight', 'FluidGlassShadowLift', 'FluidGlassExplorerClearPane', 'FluidGlassEngravedText', 'FluidGlassTitleTextStyle',
     'FluidGlassTextColorLight', 'FluidGlassTextColorDark', 'FluidGlassIconColorLight', 'FluidGlassIconColorDark',
     'FluidGlassSecondaryTextColorLight', 'FluidGlassSecondaryTextColorDark',
-    'FluidGlassExplorerGlint', 'FluidGlassRealistic',
+    'FluidGlassExplorerGlint', 'FluidGlassRealistic', 'FluidGlassMotion', 'FluidGlassAppMotion',
+    'FluidGlassMotionStyle', 'FluidGlassMotionFavorites', 'FluidGlassMotionRandom', 'FluidGlassWindowDroplet', 'FluidGlassWindowDropletMs', 'FluidGlassMotionDiagnostics',
     'FluidGlassTaskbarCustom', 'FluidGlassTaskbarBlur', 'FluidGlassTaskbarReadabilityDark', 'FluidGlassTaskbarReadabilityLight'
   ];
 
@@ -885,6 +908,7 @@ begin
 
   if CurUninstallStep = usPostUninstall then
   begin
+    RestoreWindowAnimations;
     // Not always in the uninstall log: the GUI can turn ExplorerBlurMica on after an install that left it off.
     RegDeleteKeyIncludingSubkeys(HKLM64, 'SOFTWARE\Classes\Drive\shellex\FolderExtensions\{887D3A6A-502E-4AF5-9CE6-D515E12AFE89}');
     // The crash guard's count and the per-user copies of the taskbar modules are not settings, so they always go.

@@ -52,10 +52,12 @@ namespace OpenGlass::uDWM
 	struct CRenderDataVisual;
 	struct CResourceProxy;
 	struct CRgnGeometryProxy;
+	struct CSecondaryWindowRepresentation;
 	struct CSolidColorLegacyMilBrushProxy;
 	struct CText;
 	struct CTimeline;
 	struct CTopLevelWindow;
+	struct CTopLevelWindow3D;
 	struct CVisual;
 	struct CVisualProxy;
 	struct CWindowBorder;

@@ -1106,8 +1106,28 @@ namespace OpenGlass::uDWM
 																			 excludeShadowMargins);
 		}
 	};
+	// The visual that DWM animates when a window opens, closes or minimizes. It sits next to the window in the desktop
+	// root and draws a picture of the window under an animated transform in its own render data.
 	struct CTopLevelWindow3D : CRenderDataVisual
 	{
+		// CTopLevelWindow3D::WindowAnimationType of the running animation: 1 opens, 6 closes, 3 minimizes, 5 restores.
+		inline int GetAnimationType() const
+		{
+			return CTopLevelWindow3D_AnimationType.read(this);
+		}
+		inline CWindowData* GetWindowData() const
+		{
+			return CTopLevelWindow3D_WindowData.read(this);
+		}
+		// The window's taskbar button in desktop coordinates, filled by StartAnimation for types 3 and 5 only.
+		inline const RECT& GetMinimizeRect() const
+		{
+			return CTopLevelWindow3D_MinimizeRect.ref(this);
+		}
+		inline CSecondaryWindowRepresentation* GetSecondaryWindowRepresentation() const
+		{
+			return CTopLevelWindow3D_SecondaryWindowRepresentation.read(this);
+		}
 	};
 
 	struct LivePreviewVisual

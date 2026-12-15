@@ -9,11 +9,22 @@ constexpr UINT PillCount = 3;	// apps, tray, clock
 constexpr UINT PillChanged = WM_APP + 1;	// posted by the TAP to the host after it publishes
 constexpr ULONGLONG TapListenLimit = 60000;	// how long the TAP waits, in ms, for explorer's XAML to start listening
 
+// One visible app button on the Windows 11 taskbar, published live by pilltap.dll inside explorer.exe.
+constexpr UINT PillMaxButtons = 32;
+struct PillButton
+{
+	LONG centerX;	// physical pixels relative to Shell_TrayWnd.left (or .top for vertical)
+	wchar_t name[64];	// lowercase UIA peer / element name (e.g. "open fluid glass (beta) - 1 running window")
+	wchar_t autoId[96];	// lowercase UIA AutomationId (e.g. "appid: c:\program files\...\openglassgui.exe")
+};
+
 // What the taskbar shows, without any styling: the host decides how big each pill is.
 struct PillShare
 {
 	volatile LONG sequence;	// odd while the TAP is writing
 	RECT groups[PillCount];	// physical pixels, relative to the taskbar window, the full taskbar across it; empty when absent
+	LONG buttonCount;	// number of valid entries in buttons[]
+	PillButton buttons[PillMaxButtons];
 };
 
 // Events the host creates before it hooks explorer and the TAP sets when its attach attempt ends.

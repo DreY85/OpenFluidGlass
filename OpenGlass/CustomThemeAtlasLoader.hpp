@@ -5,6 +5,13 @@
 
 namespace OpenGlass::CustomThemeAtlasLoader
 {
+	bool WindowMotionEnabled() noexcept;
+	bool MotionDiagnosticsEnabled() noexcept;
+	DWORD WindowMotionDuration() noexcept;
+	DWORD WindowMotionSelection() noexcept;
+	void SetWindowMotionAvailable(bool available) noexcept;
+	void NoteUnsupportedMotionTarget() noexcept;
+
 	HRESULT MyGetThemeStream(
 		HTHEME hTheme,
 		int iPartId,

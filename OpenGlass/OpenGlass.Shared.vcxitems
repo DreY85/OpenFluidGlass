@@ -85,6 +85,8 @@
     <None Include="$(MSBuildThisFileDirectory)Blur.PS_BlurV.cso"><Link>Shader Binaries\Blur.PS_BlurV.cso</Link></None>
     <None Include="$(MSBuildThisFileDirectory)Blur.PS_BlurV_Vista.cso"><Link>Shader Binaries\Blur.PS_BlurV_Vista.cso</Link></None>
     <None Include="$(MSBuildThisFileDirectory)Blur.VS.cso"><Link>Shader Binaries\Blur.VS.cso</Link></None>
+    <None Include="$(MSBuildThisFileDirectory)WindowDroplet.PS.cso"><Link>Shader Binaries\WindowDroplet.PS.cso</Link></None>
+    <None Include="$(MSBuildThisFileDirectory)WindowDroplet.VS.cso"><Link>Shader Binaries\WindowDroplet.VS.cso</Link></None>
     <None Include="$(MSBuildThisFileDirectory)Common.hlsli"><Link>Shader Includes\Common.hlsli</Link></None>
     <None Include="$(MSBuildThisFileDirectory)module.def"><Link>Misc Files\module.def</Link></None>
     <None Include="$(MSBuildThisFileDirectory)packages.config"><Link>Misc Files\packages.config</Link></None>
@@ -97,5 +99,7 @@
     <FxCompile Include="$(MSBuildThisFileDirectory)Blur.PS_BlurV.hlsl"><Link>Shader Files\Blur.PS_BlurV.hlsl</Link><ShaderType>Pixel</ShaderType><ShaderModel>5.0</ShaderModel></FxCompile>
     <FxCompile Include="$(MSBuildThisFileDirectory)Blur.PS_BlurV_Vista.hlsl"><Link>Shader Files\Blur.PS_BlurV_Vista.hlsl</Link><ShaderType>Pixel</ShaderType><ShaderModel>5.0</ShaderModel></FxCompile>
     <FxCompile Include="$(MSBuildThisFileDirectory)Blur.VS.hlsl"><Link>Shader Files\Blur.VS.hlsl</Link><ShaderType>Vertex</ShaderType></FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)WindowDroplet.PS.hlsl"><Link>Shader Files\WindowDroplet.PS.hlsl</Link><ShaderType>Pixel</ShaderType><ShaderModel>5.0</ShaderModel></FxCompile>
+    <FxCompile Include="$(MSBuildThisFileDirectory)WindowDroplet.VS.hlsl"><Link>Shader Files\WindowDroplet.VS.hlsl</Link><ShaderType>Vertex</ShaderType><ShaderModel>5.0</ShaderModel></FxCompile>
   </ItemGroup>
 </Project>

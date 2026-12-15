@@ -218,6 +218,7 @@ namespace OpenGlass::GlassIntegrity
 	template <typename T>
 	HRESULT MyCDrawingContext_DrawVisualTree(
 		dwmcore::CDrawingContext* This,
+		const dwmcore::CVisualTree* tree,
 		const D2D1_RECT_F& rectangle,
 		const dwmcore::COcclusionContext* occlusionContext,
 		bool rectangleIsDeviceSpace,
@@ -1011,6 +1012,10 @@ HRESULT GlassIntegrity::MyCOcclusionContext_DrawGeometry(
 	const auto valid = reinterpreter.GetIsValid();
 	const auto active = reinterpreter.GetIsActive();
 	const auto maximized = reinterpreter.GetIsMaximized();
+	if (unsigned motionSlot{}; GlassKernel::IsMotionMarker(color.a, motionSlot))
+	{
+		return hr;
+	}
 
 	if (
 		GlassKernel::CRealizedGlassColorizationParameters realizedGlassColorizationParameters;
@@ -1601,9 +1606,21 @@ D2D1_RECT_F* GlassIntegrity::MyCTreeDirty_GetOptimizedRect(
 	);
 }
 
+namespace OpenGlass::GlassIntegrity
+{
+	// How deep this thread is in trees that are not the desktop's (IsDrawingCachedPicture).
+	thread_local unsigned t_pictureTreeDepth{ 0 };
+}
+
+bool GlassIntegrity::IsDrawingCachedPicture() noexcept
+{
+	return t_pictureTreeDepth != 0;
+}
+
 template <typename T>
 HRESULT GlassIntegrity::MyCDrawingContext_DrawVisualTree(
 	dwmcore::CDrawingContext* This,
+	const dwmcore::CVisualTree* tree,
 	const D2D1_RECT_F& rectangle,
 	const dwmcore::COcclusionContext* occlusionContext,
 	bool rectangleIsDeviceSpace,
@@ -1611,6 +1628,24 @@ HRESULT GlassIntegrity::MyCDrawingContext_DrawVisualTree(
 )
 {
 	HRESULT hr{ S_OK };
+
+	// A window's cached picture is drawn from its own tree, with its own occlusion pass, so its glass has a coverage
+	// set too. Only the desktop's tree has the desktop's vtable.
+	const bool pictureTree =
+		tree &&
+		dwmcore::CDesktopTree::vftable &&
+		HookHelper::get_vftable_from(tree) != dwmcore::CDesktopTree::vftable;
+	if (pictureTree)
+	{
+		++t_pictureTreeDepth;
+	}
+	const auto pictureTreeScope = wil::scope_exit([pictureTree]
+	{
+		if (pictureTree)
+		{
+			--t_pictureTreeDepth;
+		}
+	});
 
 	const auto safetyZonePoolCleanup = wil::scope_exit([]
 	{
@@ -1756,6 +1791,7 @@ HRESULT GlassIntegrity::MyCDrawingContext_DrawVisualTree_Win10_1809(
 {
 	return MyCDrawingContext_DrawVisualTree(
 		This,
+		tree,
 		rectangle,
 		useOcclusionContext ? This->GetOcclusionContext() : nullptr,
 		rectangleIsDeviceSpace,
@@ -1795,6 +1831,7 @@ HRESULT GlassIntegrity::MyCDrawingContext_DrawVisualTree_Win10_1903(
 {
 	return MyCDrawingContext_DrawVisualTree(
 		This,
+		tree,
 		rectangle,
 		useOcclusionContext ? This->GetOcclusionContext() : nullptr,
 		rectangleIsDeviceSpace,
@@ -1828,6 +1865,7 @@ HRESULT GlassIntegrity::MyCDrawingContext_DrawVisualTree_Win10(
 {
 	return MyCDrawingContext_DrawVisualTree(
 		This,
+		tree,
 		rectangle,
 		occlusionContext,
 		false,
@@ -1856,6 +1894,7 @@ HRESULT GlassIntegrity::MyCDrawingContext_DrawVisualTree_Win11(
 {
 	return MyCDrawingContext_DrawVisualTree(
 		This,
+		tree,
 		rectangle,
 		occlusionContext,
 		false,

@@ -1,6 +1,8 @@
 #include "pch.h"
 #include "ConfigurationResources.hpp"
 #include "ProjectionFixture.hpp"
+#include "../Common/MotionSettings.hpp"
+#include "../OpenGlassTaskbar/GlassMotion.h"
 #include "RegistryValueResolver.hpp"
 #include "DwmSettings.hpp"
 #include "SystemSettings.hpp"
@@ -3162,8 +3164,58 @@ int OpenGlassTests::Replacement2(int value)
 	return value + 30;
 }
 
+namespace
+{
+	void CheckMotionCollections()
+	{
+		using namespace OpenGlass::MotionSettings;
+		using namespace GlassMotion;
+		Check(Style(15) == 0 && Style(MAXDWORD) == 0);
+		Check(Selection([](PCWSTR, DWORD fallback) { return fallback; }) == 0);
+		for (DWORD i = 0; i < StyleCount; ++i)
+		{
+			Check(Style(i) == i && Pick(i, 0) == i);
+			Check(Pick(1u << (8 + i), 121) == i);
+			Check(IsOpenLayer(OpenLayer(i)) && !IsOpenLayer(CloseLayer(i)) && !IsOpenLayer(FoldLayer(i)));
+			Check(static_cast<UINT>(OpenLayer(i)) == 8 + i * 3);
+			Check(static_cast<UINT>(FoldLayer(i)) == (i ? 6 + i * 3 : 1));
+			Check(static_cast<UINT>(CloseLayer(i)) == (i ? 7 + i * 3 : 2));
+		}
+		Check(OpenLayer(99) == Layer::DropletOpen && FoldLayer(15) == Layer::Fold);
+		constexpr DWORD pool = (1u << 7) | (1u << 12) | (1u << 14);
+		auto config = [](DWORD favorites, DWORD random)
+		{
+			return Selection([=](PCWSTR name, DWORD)
+			{
+				if (!wcscmp(name, L"FluidGlassMotionStyle")) return DWORD{ 3 };
+				if (!wcscmp(name, L"FluidGlassMotionRandom")) return random;
+				Check(!wcscmp(name, L"FluidGlassMotionFavorites"));
+				return favorites;
+			});
+		};
+		Check(config(0, 1) == 3 && config(1u << 28, 1) == 3 && config(pool, 0) == 3);
+		const DWORD selection = config(pool | (1u << 23), 1);
+		Check(selection == ((pool << 8) | 3));
+		DWORD seen{};
+		PairHistory visibility, folds;
+		for (DWORD i = 1; i < 128; ++i)
+		{
+			const DWORD opened = visibility.Resolve(i, selection, true, 2000, i);
+			seen |= 1u << opened;
+			Check(visibility.Resolve(i, selection, true, 2110, i + 1024) == opened);
+			const DWORD minimized = folds.Resolve(i, selection, true, 2300, i + 7);
+			Check(folds.Resolve(i, selection, false, 4100, i + 108) == minimized);
+			Check(visibility.Resolve(i, selection, false, 9200, i + 512) == opened);
+			Check(visibility.Resolve(i, selection, true, 9210, i + 37) == Pick(selection, i + 37));
+			Check(visibility.Resolve(i, config(1, 1), false, 9400, i) == 0);
+		}
+		Check(seen == pool);
+	}
+}
+
 int main()
 {
+	CheckMotionCollections();
 	using OpenGlass::Settings::ParseEditorScope;
 	using OpenGlass::Settings::Scope;
 	Check(ParseEditorScope({}) == Scope::Machine);

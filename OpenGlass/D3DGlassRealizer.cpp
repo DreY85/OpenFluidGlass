@@ -693,13 +693,14 @@ HRESULT CD3DGlassRealizer::Render(
 		// A pill takes its own corner radius; by default more than any glass can hold, which the shader clamps to half the height.
 		// A window Windows draws with square corners (maximized, snapped) gets square glass.
 		// The settings are logical pixels. The shader takes the radius in physical ones.
-		const float cornerRadius = params.pill ? fg.pillRadius : params.square ? 0.f : fg.radius;
+		const float cornerRadius = params.pill ? fg.pillRadius : (params.square && params.pillWave.x < 4.5f) ? 0.f : fg.radius;
 		cbPS.fgTex = { 0.25f / static_cast<float>(quarterWidth), 1.f / static_cast<float>(backBufferDesc.Height), cornerRadius * monitorScale, optics ? 1.f : 0.f };
 		cbPS.fgOptics = { fg.ior, fg.bezel, fg.thickness, fg.scale };
 		// Negative readability tells the shader the text is dark, so it lightens dark backdrops instead.
 		cbPS.fgLook = { fg.chroma, fg.saturation, material.readability, fg.gap };
 		cbPS.fgRim = { fg.rim, fg.shine, fg.lightDegrees * 3.14159265f / 180.f, static_cast<float>(fg.profile) };
-		cbPS.fgClearPane = params.explorerClearPane;
+		const bool hasShellEffect = params.pillWave.x > 0.5f;
+		cbPS.fgClearPane = hasShellEffect ? params.pillWave : params.explorerClearPane;
 		cbPS.fgLimit = { GetFluidGlassReach(monitorScale), params.pill ? 1.f : 0.f, optics ? (params.light ? fg.grainLight : fg.grain) : 0.f, material.shadowLift ? 1.f : 0.f };
 		cbPS.fgFull = { 1.f / static_cast<float>(backBufferDesc.Width), 1.f / static_cast<float>(backBufferDesc.Height), optics ? material.clarity : 0.f, material.blur * monitorScale };
 		// Never 0: the shader divides by it.
@@ -755,7 +756,8 @@ HRESULT CD3DGlassRealizer::Render(
 	//
 	// https://github.com/ALTaleX531/OpenGlass/issues/257#issuecomment-3856945555
 	ID3D11ShaderResourceView* pass1InputSRV = backBufferSRV;
-	const bool hasClearPane = params.light && params.explorerClearPane.z > params.explorerClearPane.x &&
+	const bool hasShellEffect = params.pillWave.x > 0.5f;
+	const bool hasClearPane = !params.pill && !hasShellEffect && params.light && params.explorerClearPane.z > params.explorerClearPane.x &&
 		params.explorerClearPane.w > params.explorerClearPane.y;
 	// The Bubbles profile draws its small lenses from this sharp copy, whatever the clarity.
 	const bool bubbles = fg.profile == 12;
@@ -954,7 +956,7 @@ HRESULT CD3DGlassRealizer::Render(
 	{
 		context->PSSetShader(m_pixelShaderBlurV_Vista.get(), nullptr, 0);
 	}
-	if (params.pill)
+	if (params.pill || params.pillWave.x > 4.5f)
 	{
 		context->OMSetBlendState(m_blendStatePill.get(), nullptr, 0xffffffff);
 	}

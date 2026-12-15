@@ -238,7 +238,8 @@ HRESULT AccentOverrider::MyCAccent__UpdateSolidFill(
 			marker.SetIsSquare(!marker.GetIsPill() && GlassKernel::HasSquareCorners(window));
 			marker.SetIsLight(light);
 			marker.SetIsClear(clear);
-			if ((light || Shared::g_explorerGlint) && !marker.GetIsPill()) marker.SetPaneSlot(GlassKernel::ExplorerPaneSlot(data));
+			if (data->GetAccentPolicy()->AccentFlags & (AccentFlagPill | AccentFlagShell)) marker.SetPaneSlot(GlassKernel::PillSlot(data));
+			else if (light || Shared::g_explorerGlint) marker.SetPaneSlot(GlassKernel::ExplorerPaneSlot(data));
 			glassColor.a = marker.ToFloat();
 			RETURN_IF_FAILED(effectBrush->Update(1.0, glassColor));
 

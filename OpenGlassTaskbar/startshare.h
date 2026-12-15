@@ -12,10 +12,32 @@ constexpr wchar_t StartWakeName[] = L"Local\\FluidGlassStartMenuWake";	// set by
 constexpr wchar_t SearchWakeName[] = L"Local\\FluidGlassSearchWake";
 // pillhost's glass window. The TAPs clear the flyouts' acrylic only while it exists.
 constexpr wchar_t StartGlassClass[] = L"FluidGlassStartGlass";
-// The glass window's user data is 0 while the glass is not shown. While it shows, it holds the corner radius DWM gives
-// the glass, in DIPs times 100, plus 1. The TAPs round the flyout's own fill and outline to it, or the flyout's 8 px
-// corners showed past the glass. Not in the window's extra bytes: SearchHost runs in an app container, at low
+// The glass window's user data carries:
+// - bits 0..15: 0 while the glass is not shown, else corner radius in DIPs * 100 + 1 (1..20001).
+// - bit 20 (StartGlassHideBit): hold MainMenu Opacity at 0 while Start slides invisibly.
+// - bit 21 (StartGlassLensOpenBit): play the synced 260 ms elliptical reveal clip on MainMenu at rest.
+// - bits 40..62: nonzero request for a committed Start close, echoed in closeAck.
+// - bits 24..39: signed Q14.2 logical X of the Start button relative to menu.left.
+// Not in the window's extra bytes: SearchHost runs in an app container, at low
 // integrity, and from there those read back as 0, while the user data reads fine.
+constexpr LONG_PTR StartGlassRadiusMask = 0xFFFF;
+constexpr LONG_PTR StartGlassHideBit = 0x100000;
+constexpr LONG_PTR StartGlassLensOpenBit = 0x200000;
+// Only pre-hide on close once pillhost has a stationary snapshot and a working overlay.
+constexpr LONG_PTR StartGlassCloseReadyBit = 0x400000;
+constexpr int StartGlassAnchorShift = 24;
+constexpr int StartCloseShift = 40;
+constexpr LONG StartCloseMask = 0x7FFFFF;
+inline LONG_PTR StartCloseRequest(LONG token)
+{
+	return static_cast<LONG_PTR>(token & StartCloseMask) << StartCloseShift;
+}
+
+inline LONG StartCloseToken(LONG_PTR data)
+{
+	return static_cast<LONG>((data >> StartCloseShift) & StartCloseMask);
+}
+
 constexpr ULONGLONG StartListenLimit = 60000;	// how long the TAP waits, in ms, for the process's XAML to start listening
 
 struct StartShare
@@ -24,4 +46,8 @@ struct StartShare
 	UINT64 window;	// the flyout's CoreWindow, so the host can tell whether DWM shows it
 	RECT menu;	// the flyout's outline, physical pixels on screen; empty until known
 	LONG unparked;	// Start's menu is where a fresh Start laid it out and has never been below the screen
+	LONG lensSeq;	// incremented by starttap each frame it advances the open lens reveal
+	LONG lensPhase;	// 0..10000 (phase * 10000), driven directly by starttap's CompositionTarget::Rendering
+	LONG closeAck;	// occupies the old tail padding. Zero until the Start visual hide is committed.
 };
+static_assert(sizeof(StartShare) == 48 && offsetof(StartShare, closeAck) == 44);

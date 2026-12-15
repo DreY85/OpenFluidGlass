@@ -25,6 +25,9 @@
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Xaml.Automation.h>
+#include <winrt/Windows.UI.Xaml.Automation.Peers.h>
+#include <cwctype>
 #include "pilllog.h"
 #include "pillshare.h"
 #include "engraving.h"
@@ -966,6 +969,59 @@ namespace
 			return pills;
 		}
 
+		static void CopyLower(const std::wstring& src, wchar_t* dst, size_t cap)
+		{
+			const size_t n = (std::min)(src.size(), cap - 1);
+			for (size_t i = 0; i < n; ++i) dst[i] = static_cast<wchar_t>(towlower(src[i]));
+			dst[n] = L'\0';
+		}
+
+		// Reads the taskbar button's real AutomationPeer Name & AutomationId directly from the XAML visual tree
+		// inside explorer.exe (0 ms, no cross-process UIA RPC).
+		static void ReadButtonIdentity(const wux::DependencyObject& node, int depth, std::wstring& outName, std::wstring& outAutoId)
+		{
+			if (!node) return;
+			try
+			{
+				if (outName.empty())
+				{
+					const auto n = wux::Automation::AutomationProperties::GetName(node);
+					if (!n.empty()) outName = n;
+				}
+				if (outAutoId.empty())
+				{
+					const auto a = wux::Automation::AutomationProperties::GetAutomationId(node);
+					if (!a.empty()) outAutoId = a;
+				}
+				if (outName.empty() || outAutoId.empty())
+				{
+					if (const auto ui = node.try_as<wux::UIElement>())
+					{
+						auto peer = wux::Automation::Peers::FrameworkElementAutomationPeer::FromElement(ui);
+						if (!peer) peer = wux::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(ui);
+						if (peer)
+						{
+							if (outName.empty())
+							{
+								const auto n = peer.GetName();
+								if (!n.empty()) outName = n;
+							}
+							if (outAutoId.empty())
+							{
+								const auto a = peer.GetAutomationId();
+								if (!a.empty()) outAutoId = a;
+							}
+						}
+					}
+				}
+			}
+			catch (...) {}
+			if ((!outName.empty() && !outAutoId.empty()) || depth <= 0) return;
+			const int count = wux::Media::VisualTreeHelper::GetChildrenCount(node);
+			for (int i = 0; i < count && (outName.empty() || outAutoId.empty()); ++i)
+				ReadButtonIdentity(wux::Media::VisualTreeHelper::GetChild(node, i), depth - 1, outName, outAutoId);
+		}
+
 		void Update()
 		{
 			try
@@ -992,13 +1048,29 @@ namespace
 				// Apps: Start and every task button laid out on the taskbar. The repeater keeps
 				// recycled buttons around off to the side, so only the ones inside the frame count.
 				Span apps{ vertical };
+				PillButton nextButtons[PillMaxButtons]{};
+				LONG nextButtonCount = 0;
 				const int count = wux::Media::VisualTreeHelper::GetChildrenCount(m_repeater);
 				for (int index = 0; index < count; ++index)
 				{
 					const auto child = wux::Media::VisualTreeHelper::GetChild(m_repeater, index).try_as<wux::FrameworkElement>();
 					winrt::Windows::Foundation::Rect r{};
 					if (child && Bounds(child, r) && r.X >= frame.X - 1 && r.X + r.Width <= frame.X + frame.Width + 1 && r.Y >= frame.Y - 1 && r.Y < frame.Y + frame.Height)
+					{
 						apps.Add(r);
+						if (nextButtonCount < static_cast<LONG>(PillMaxButtons))
+						{
+							std::wstring bName, bAuto;
+							ReadButtonIdentity(child, 3, bName, bAuto);
+							if (!bName.empty() || !bAuto.empty())
+							{
+								PillButton& dst = nextButtons[nextButtonCount++];
+								dst.centerX = lround((vertical ? (r.Y + r.Height * 0.5) : (r.X + r.Width * 0.5)) * scale);
+								CopyLower(bName, dst.name, ARRAYSIZE(dst.name));
+								CopyLower(bAuto, dst.autoId, ARRAYSIZE(dst.autoId));
+							}
+						}
+					}
 				}
 
 				// Tray: icons, language, wifi and volume. Clock: the date, time and bell button.
@@ -1023,25 +1095,35 @@ namespace
 				};
 				const RECT next[PillCount]{ toPixels(apps), toPixels(tray), toPixels(clock) };
 
-				if (m_published && memcmp(next, m_last, sizeof(next)) == 0) return;
-				// The buttons changed, the pills just came up or their look changed: the hovers follow the pills again.
-				const auto pills = Pills(frame, apps, tray, clock, m_style);
-				const double pillRadius = m_style.radius / 100.0 / scale;
-				RoundTray(m_trayGrid, HoverDepth, pills, pillRadius, MinRoundedHeight);
-				// App icons can be set larger than the tray's, so a layer has to be taller than the icon to count.
-				RoundTray(m_repeater, HoverDepth, pills, pillRadius, (std::max)(MinRoundedHeight, m_iconSize + 4.0));
-				if (!m_trayDumped)
+				const bool groupsSame = m_published && memcmp(next, m_last, sizeof(next)) == 0;
+				const bool buttonsSame = m_published && nextButtonCount == m_lastButtonCount
+					&& memcmp(nextButtons, m_lastButtons, sizeof(PillButton) * nextButtonCount) == 0;
+				if (groupsSame && buttonsSame) return;
+				if (!groupsSame)
 				{
-					m_trayDumped = true;
-					DumpTray(m_trayGrid, HoverDepth, 0);
-					DumpTray(m_repeater, HoverDepth, 0);
+					// The buttons changed, the pills just came up or their look changed: the hovers follow the pills again.
+					const auto pills = Pills(frame, apps, tray, clock, m_style);
+					const double pillRadius = m_style.radius / 100.0 / scale;
+					RoundTray(m_trayGrid, HoverDepth, pills, pillRadius, MinRoundedHeight);
+					// App icons can be set larger than the tray's, so a layer has to be taller than the icon to count.
+					RoundTray(m_repeater, HoverDepth, pills, pillRadius, (std::max)(MinRoundedHeight, m_iconSize + 4.0));
+					if (!m_trayDumped)
+					{
+						m_trayDumped = true;
+						DumpTray(m_trayGrid, HoverDepth, 0);
+						DumpTray(m_repeater, HoverDepth, 0);
+					}
 				}
 				memcpy(m_last, next, sizeof(next));
+				m_lastButtonCount = nextButtonCount;
+				if (nextButtonCount > 0) memcpy(m_lastButtons, nextButtons, sizeof(PillButton) * nextButtonCount);
 				m_published = true;
 				InterlockedIncrement(&m_share->sequence);
 				memcpy(const_cast<RECT*>(m_share->groups), next, sizeof(next));
+				m_share->buttonCount = nextButtonCount;
+				if (nextButtonCount > 0) memcpy(const_cast<PillButton*>(m_share->buttons), nextButtons, sizeof(PillButton) * nextButtonCount);
 				InterlockedIncrement(&m_share->sequence);
-				PostMessageW(host, PillChanged, 0, 0);
+				if (!groupsSame) PostMessageW(host, PillChanged, 0, 0);
 			}
 			catch (...)
 			{
@@ -1071,6 +1153,8 @@ namespace
 		HANDLE m_mapping{};
 		PillShare* m_share{};
 		RECT m_last[PillCount]{};
+		LONG m_lastButtonCount{};
+		PillButton m_lastButtons[PillMaxButtons]{};
 		std::vector<Rounded> m_rounded;
 		std::set<void*> m_roundedNodes;
 		FillBoost m_boost;

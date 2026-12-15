@@ -30,6 +30,8 @@
 #include "explorerpane.h"
 #include "engraving.h"
 #include "textmaskcache.h"
+#include "explorermotion.h"
+#include "../Common/MotionSettings.hpp"
 
 #ifdef FLUIDGLASS_HEADER
 // headerglass.cpp: the halo for File Explorer's WinUI 3 header.
@@ -96,11 +98,12 @@ namespace
 
 #pragma comment(lib, "comctl32.lib")	// SetWindowSubclass for the folder window fill and the paint trace
 
+	decltype(&DwmSetWindowAttribute) g_dwmSetAttribute = DwmSetWindowAttribute;	// hooked in explorer, see DwmSetAttributeHook
+
 #ifdef FLUIDGLASS_LOGS
 	// Dev trace of a folder window's first seconds, for the dark flash on the first open after a reboot: when its
 	// parts are created and shown, which backdrop and frame it asks DWM for, and what its class erases with.
 	std::atomic<LONGLONG> g_traceStart{};
-	decltype(&DwmSetWindowAttribute) g_dwmSetWindowAttribute = DwmSetWindowAttribute;
 	decltype(&DwmExtendFrameIntoClientArea) g_dwmExtendFrame = DwmExtendFrameIntoClientArea;
 
 	decltype(&FillRect) g_fillRect = FillRect;
@@ -277,7 +280,7 @@ namespace
 
 	HRESULT WINAPI DwmSetWindowAttributeHook(HWND window, DWORD attribute, LPCVOID value, DWORD size)
 	{
-		const HRESULT hr = g_dwmSetWindowAttribute(window, attribute, value, size);
+		const HRESULT hr = g_dwmSetAttribute(window, attribute, value, size);
 		wchar_t what[64];
 		swprintf_s(what, L"DwmSetWindowAttribute %lu = %ld hr %08lX", attribute, value && size >= sizeof(LONG) ? *static_cast<const LONG*>(value) : 0L, static_cast<unsigned long>(hr));
 		Trace(window, what);
@@ -1286,8 +1289,40 @@ namespace
 			break;
 		case WM_SIZE:
 			if (wParam == SIZE_MINIMIZED) SetPropW(window, kFillMinimized, reinterpret_cast<HANDLE>(1));
+			else ExplorerMotion::AfterResize(window);
+			break;
+		case WM_SYSCOMMAND:
+			if ((wParam & 0xFFF0) == SC_MINIMIZE)
+			{
+				// The glass minimize takes over here. The default handling would call ShowWindow on this thread, so that
+				// call is not looked at again.
+				ExplorerMotion::BeforeMinimize(window);
+				ExplorerMotion::MinimizingInSubclass(true);
+				FillIfBlank(window);
+				const LRESULT result = DefSubclassProc(window, message, wParam, lParam);
+				ExplorerMotion::MinimizingInSubclass(false);
+				FillIfBlank(window);
+				return result;
+			}
+			if ((wParam & 0xFFF0) == SC_CLOSE)
+			{
+				ExplorerMotion::BeforeClose(window);
+			}
+			break;
+		case WM_QUERYOPEN:
+		{
+			// Only a restore the window agrees to.
+			const LRESULT result = DefSubclassProc(window, message, wParam, lParam);
+			if (result) ExplorerMotion::BeforeRestore(window);
+			return result;
+		}
+		case WM_CLOSE:
+			ExplorerMotion::BeforeClose(window);
 			break;
 		case WM_WINDOWPOSCHANGING:
+			// A hidden folder window about to show opens out of a seam.
+			if (lParam && (reinterpret_cast<const WINDOWPOS*>(lParam)->flags & SWP_SHOWWINDOW) && !IsWindowVisible(window))
+				ExplorerMotion::BeforeOpen(window);
 			// The first resize after a minimize is the restore.
 			if (GetPropW(window, kFillMinimized) && lParam && !(reinterpret_cast<const WINDOWPOS*>(lParam)->flags & SWP_NOSIZE))
 			{
@@ -1298,6 +1333,7 @@ namespace
 		case WM_NCDESTROY:
 			RemovePropW(window, kFillUntil);
 			RemovePropW(window, kFillMinimized);
+			ExplorerMotion::Forget(window);
 			RemoveWindowSubclass(window, FillProc, id);
 			return DefSubclassProc(window, message, wParam, lParam);
 		}
@@ -1421,6 +1457,15 @@ namespace
 	// Until then it is a plain window, erased grey with a black band on top, and the glass only takes over after.
 	// Asking for the backdrop as soon as its first part exists makes it glass from its first frame. Black paints as
 	// clear glass and grey as a lighter haze, so the class erases black.
+	void CALLBACK FolderFocusEvent(HWINEVENTHOOK, DWORD, HWND window, LONG, LONG, DWORD, DWORD)
+	{
+		if (!window) return;
+		const HWND root = GetAncestor(window, GA_ROOT);
+		wchar_t name[32]{};
+		if (!root || !GetClassNameW(root, name, ARRAYSIZE(name)) || wcscmp(name, L"CabinetWClass")) return;
+		WatchFill(root, false);
+	}
+
 	void CALLBACK FolderEvent(HWINEVENTHOOK hook, DWORD event, HWND window, LONG object, LONG child, DWORD thread, DWORD time)
 	{
 #ifdef FLUIDGLASS_LOGS
@@ -1670,6 +1715,43 @@ namespace
 		return g_drawThemeBackgroundEx(theme, dc, part, state, rect, options);
 	}
 
+	// Explorer uncloaks a folder window just after it shows or restores, from a thread of its own. While a glass
+	// animation holds the window cloaked that uncloak is skipped: the animation uncloaks it at its end, and a watchdog
+	// on the window's thread after a second at the latest.
+	HRESULT WINAPI DwmSetAttributeHook(HWND window, DWORD attribute, LPCVOID value, DWORD size)
+	{
+		if (attribute == DWMWA_CLOAK && value && size >= sizeof(BOOL) && !*static_cast<const BOOL*>(value) && ExplorerMotion::HoldsCloak(window))
+		{
+			ExplorerMotion::OnReadyToShow(window);
+#ifdef FLUIDGLASS_LOGS
+			Trace(window, L"DwmSetWindowAttribute 13 = 0 held for the glass animation");
+#endif
+			return S_OK;
+		}
+#ifdef FLUIDGLASS_LOGS
+		return DwmSetWindowAttributeHook(window, attribute, value, size);
+#else
+		return g_dwmSetAttribute(window, attribute, value, size);
+#endif
+	}
+
+	// The taskbar minimizes a folder window with ShowWindow from its own thread, which the window's subclass never sees
+	// as SC_MINIMIZE.
+	decltype(&ShowWindow) g_showWindow = ShowWindow;
+	decltype(&ShowWindowAsync) g_showWindowAsync = ShowWindowAsync;
+
+	BOOL WINAPI ShowWindowHook(HWND window, int command)
+	{
+		if (ExplorerMotion::IsMinimizeCommand(command)) ExplorerMotion::BeforeMinimize(window);
+		return g_showWindow(window, command);
+	}
+
+	BOOL WINAPI ShowWindowAsyncHook(HWND window, int command)
+	{
+		if (ExplorerMotion::IsMinimizeCommand(command)) ExplorerMotion::BeforeMinimize(window);
+		return g_showWindowAsync(window, command);
+	}
+
 	HRESULT Hook()
 	{
 		HRESULT hr = SlimDetoursTransactionBegin();
@@ -1685,11 +1767,13 @@ namespace
 			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_drawThemeTextEx), DrawThemeTextExHook);
 			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_beginBufferedPaint), BeginBufferedPaintHook);
 			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_endBufferedPaint), EndBufferedPaintHook);
+			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_showWindow), ShowWindowHook);
+			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_showWindowAsync), ShowWindowAsyncHook);
+			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_dwmSetAttribute), DwmSetAttributeHook);
 		}
 #ifdef FLUIDGLASS_LOGS
 		if (g_inExplorer)
 		{
-			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_dwmSetWindowAttribute), DwmSetWindowAttributeHook);
 			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_dwmExtendFrame), DwmExtendFrameHook);
 			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_fillRect), FillRectHook);
 			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_bufferedPaintSetAlpha), BufferedPaintSetAlphaHook);
@@ -1735,7 +1819,7 @@ namespace
 		return TRUE;
 	}
 
-	bool ReadSwitch(const wchar_t* name, DWORD fallback)
+	DWORD ReadSwitchValue(const wchar_t* name, DWORD fallback)
 	{
 		// The user's own value first, then the standard one the installer wrote for the machine.
 		DWORD value = fallback, size = sizeof(value);
@@ -1744,7 +1828,12 @@ namespace
 			size = sizeof(value);
 			RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\DWM", name, RRF_RT_REG_DWORD, nullptr, &value, &size);
 		}
-		return value != 0;
+		return value;
+	}
+
+	bool ReadSwitch(const wchar_t* name, DWORD fallback)
+	{
+		return ReadSwitchValue(name, fallback) != 0;
 	}
 
 	// A user colour: 0x01000000 | COLORREF, or 0 for the system's colour. Anything else counts as unset.
@@ -1763,6 +1852,11 @@ namespace
 	{
 		const bool enabled = g_inExplorer ? ReadSwitch(L"FluidGlassItems", 1) : ReadSwitch(L"FluidGlassDialogs", 0);
 		g_explorerFill = ReadSwitch(L"FluidGlassExplorerFill", 1);
+		// With the window droplet on, DWM animates File Explorer's windows like every other app's, and pillhost sends their
+		// taskbar ripple (appmotion.h).
+		const bool native = OpenGlass::MotionSettings::NativeBuild() && OpenGlass::MotionSettings::AppWindows(ReadSwitchValue)
+			&& ReadSwitch(L"FluidGlassAnimProbe", 1);
+		ExplorerMotion::SetEnabled(g_inExplorer && !native && ReadSwitch(L"FluidGlassMotion", 1) && OpenGlass::MotionSettings::SystemAllowsMotion());
 		DWORD lightTheme{}, size = sizeof(lightTheme);
 		RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &lightTheme, &size);
 		const bool light = lightTheme != 0;
@@ -1927,6 +2021,8 @@ namespace
 		constexpr DWORD lastEvent = EVENT_OBJECT_CREATE;
 #endif
 		if (g_inExplorer && !SetWinEventHook(EVENT_OBJECT_CREATE, lastEvent, g_module, FolderEvent, GetCurrentProcessId(), 0, WINEVENT_INCONTEXT)) Log(L"folder hook failed");
+		if (g_inExplorer) SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, g_module, FolderFocusEvent, GetCurrentProcessId(), 0, WINEVENT_INCONTEXT);
+		if (g_inExplorer) ExplorerMotion::Start(g_module, Log);
 		EnumWindows(RefreshFolder, TRUE);
 #ifdef FLUIDGLASS_HEADER
 		if (g_inExplorer) HeaderGlassStart(g_module);
