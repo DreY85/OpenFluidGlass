@@ -25,8 +25,8 @@ cbuffer BlurPSConstants : register(b0)
 	float4 fgClearPane;  // normalized empty part of the file view, or zeros
 	float4 fgLimit;		// longest refraction shift in pixels, 1 for a pill cut to its rounded outline, grain strength,
 						// 1 for the shadow lift in light mode
-	float4 fgDpi;		// physical pixels per logical pixel (the monitor's DPI / 96), 1 for realistic glass,
-						// the direction toward the light (cos and sin of the light angle)
+	float4 fgDpi;		// physical pixels per logical pixel (the monitor's DPI / 96), realistic glass (0 off, 1 with all
+						// of its green, 2 with none of it), the direction toward the light (cos and sin of the light angle)
 };
 
 Texture2D<float4> texture0 : register(t0);
@@ -1657,12 +1657,14 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 	float3 crackLight = 0;
 	// The green of the glass, with Realistic glass and always on Cracked: toward the edge the light crosses more glass,
 	// most where the bezel is steep, so the backdrop turns green. It goes on after readability, with the cracks' shade.
-	bool green = realistic || profile == 15;
+	// Realistic glass takes the share of it set in Green of the glass (fgDpi.y: 1 all, 2 none). Cracked takes all of it.
+	float greenShare = profile == 15 ? 1.0f : realistic ? saturate(2.0f - fgDpi.y) : 0.0f;
+	bool green = greenShare > 0.0f;
 	float3 glassShade = 1.0f;
 	[branch] if (green)
 	{
 		float path = 0.5f * (1.0f - N.y) + 0.35f * (1.0f - u) * (1.0f - u) * (1.0f - u);
-		glassShade = exp(-LgGlassAbsorb * path);
+		glassShade = exp(-LgGlassAbsorb * path * greenShare);
 	}
 	[branch] if (profile == 15)
 	{
@@ -1937,7 +1939,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 		float intensity = smoothstep(0.035f, 0.38f, peak - low);
 		float lip = 1.0f - smoothstep(0.25f, min(3.5f, bezel), -d);
 		// With the green of the glass the glint comes through its edge, so it takes that green.
-		float3 hue = green ? float3(0.6286f, 1.0f, 0.8144f) : float3(1.0f, 1.0f, 1.0f);
+		float3 hue = lerp(float3(1.0f, 1.0f, 1.0f), float3(0.6286f, 1.0f, 0.8144f), greenShare);
 		rimLight += (neighborhood / max(peak, 0.1f)) * (0.38f * intensity * lip * saturate(background.a)) * hue;
 	}
 	[branch] if (green)
@@ -1946,7 +1948,7 @@ void LgCompose(PS_INPUT input, out float4 background, out float3 rimLight, out L
 		// fades into the glass over about 8 px, as in a thick slab seen near its edge.
 		float hl = dot(neighborhood, float3(0.2126f, 0.7152f, 0.0722f));
 		float edgeLip = 1.0f - smoothstep(0.5f, 3.5f, -d);
-		rimLight += ((0.10f + 0.45f * hl) * edgeLip + (0.04f + 0.20f * hl) * exp(d / 8.0f)) * LgGreenEdgeHue * saturate(background.a);
+		rimLight += ((0.10f + 0.45f * hl) * edgeLip + (0.04f + 0.20f * hl) * exp(d / 8.0f)) * LgGreenEdgeHue * (greenShare * saturate(background.a));
 	}
 	[branch] if (realistic)
 	{

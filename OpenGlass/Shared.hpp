@@ -74,6 +74,8 @@ namespace OpenGlass::Shared
 	inline bool g_explorerGlint{};
 	// Realistic glass: the green of the glass toward its edge, the Fresnel reflection and slow swells, on every shape.
 	inline bool g_realisticGlass{ true };
+	// How much of that green realistic glass takes, 0 to 1. 0 keeps the reflection and the swells without the green.
+	inline float g_realisticGreen{ 1.f };
 	inline TaskbarGlass::Settings g_taskbarGlass{};
 	// Window droplets (FluidGlassWindowDroplet). WindowMotionHandler draws them and CustomThemeAtlasLoader keeps DWM's
 	// own animation running under them, so both take the lengths from here. FluidGlassWindowDropletMs is the open; the

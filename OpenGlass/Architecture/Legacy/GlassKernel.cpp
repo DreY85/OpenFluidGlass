@@ -821,6 +821,7 @@ void GlassKernel::Update(GlassEngine::UpdateType type)
 		fg.grainLight = std::clamp(fgValue(L"FluidGlassGrainLight", 0.f), 0.f, 1.f);
 		Shared::g_explorerGlint = GlassEngine::GetDwordFromRegistry(L"FluidGlassExplorerGlint", 0) != 0;
 		Shared::g_realisticGlass = GlassEngine::GetDwordFromRegistry(L"FluidGlassRealistic", 1) != 0;
+		Shared::g_realisticGreen = std::clamp(fgValue(L"FluidGlassRealisticGreen", 1.f), 0.f, 1.f);
 		fg.explorerClearPane = GlassEngine::GetDwordFromRegistry(L"FluidGlassExplorerClearPane", 0) != 0;
 		fg.shadowLift = GlassEngine::GetDwordFromRegistry(L"FluidGlassShadowLift", 0) != 0;
 		// The optics run in logical pixels (LgK in Blur.Common.hlsli). DWM keeps the system scale factor, 1 at 96 DPI.

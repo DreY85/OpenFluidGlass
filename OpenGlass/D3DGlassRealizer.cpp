@@ -706,7 +706,8 @@ HRESULT CD3DGlassRealizer::Render(
 		// Never 0: the shader divides by it.
 		// The direction toward the light, once per draw instead of once per pixel (LgLight).
 		const float lightAngle = fg.lightDegrees * 3.14159265f / 180.f;
-		cbPS.fgDpi = { monitorScale, Shared::g_realisticGlass ? 1.f : 0.f, std::cos(lightAngle), std::sin(lightAngle) };
+		// Realistic glass: 0 off, otherwise 2 minus its share of the green, so 1 is all of the green (as before) and 2 none.
+		cbPS.fgDpi = { monitorScale, Shared::g_realisticGlass ? 2.f - Shared::g_realisticGreen : 0.f, std::cos(lightAngle), std::sin(lightAngle) };
 	}
 	if (memcmp(&m_cbPS, &cbPS, sizeof(cbPS)) != 0)
 	{

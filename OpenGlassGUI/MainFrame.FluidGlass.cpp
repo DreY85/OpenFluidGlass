@@ -54,6 +54,7 @@ namespace OpenGlass
 			{ L"Color", {
 				{ L"FluidGlassChroma", L"Dispersion:", L"Red and blue split at the edges, like a prism.", L"Chroma", 0.f, 0.5f, 0.01f, 0.03f, L"" },
 				{ L"FluidGlassSaturation", L"Saturation:", L"0 is grayscale, 1 leaves colors unchanged.", L"Saturation", 0.f, 4.f, 0.05f, 1.4f, L"×" },
+				{ L"FluidGlassRealisticGreen", L"Green of the glass:", L"How green the edge and the steep bezel turn with Realistic glass on. 0 keeps its reflections and slow swells without the green. Cracked glass stays green.", L"RealisticGreen", 0.f, 1.f, 0.05f, 1.f, L"" },
 				{ L"FluidGlassReadability", L"Text readability:", L"Darkens backdrops that are too bright for white text.", L"Readability", 0.f, 1.f, 0.01f, 0.5f, L"" },
 				{ L"FluidGlassReadabilityLight", L"Readability in light mode:", L"When apps use light mode, lightens backdrops that are too dark for black text. Over a dark wallpaper, apps in dark mode keep the glass clearer.", L"ReadabilityLight", 0.f, 1.f, 0.01f, 0.8f, L"" },
 				{ L"FluidGlassLightTint", L"Glass tint in light mode:", L"Lifts the glass toward white in light mode so dark text stays readable. 0 keeps the dark mode color.", L"LightTint", 0.f, 0.9f, 0.01f, 0.9f, L"" },
@@ -411,7 +412,7 @@ namespace OpenGlass
 			generalGroup->Add(row, 0, wxEXPAND | wxALL, 4);
 		}
 		auto* realistic = new wxCheckBox(panel, wxID_ANY, L"Realistic glass");
-		realistic->SetToolTip(L"On every shape: the edge and the steep bezel turn slightly green, as thick window glass does, the bezel reflects more of the room at a grazing angle (Fresnel), and slow swells move the backdrop by up to 2 px, as in float glass. Cracked glass keeps its green either way.");
+		realistic->SetToolTip(L"On every shape: the edge and the steep bezel turn slightly green, as thick window glass does (Green of the glass, under Color, sets how much), the bezel reflects more of the room at a grazing angle (Fresnel), and slow swells move the backdrop by up to 2 px, as in float glass. Cracked glass keeps its green either way.");
 		generalGroup->Add(realistic, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
 
 		std::vector<std::pair<wxButton*, const FluidGlassPreset*>> presetButtons;
