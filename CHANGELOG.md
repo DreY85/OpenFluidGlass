@@ -1,62 +1,52 @@
 # Changelog
 
-## Unreleased
+## 1.0.7
 
-The current public release is 1.0.6. The next planned public release is 1.0.7. The 1.0.6.x-dev builds below are for testing.
+### Glass animations
 
-### 1.0.6.7-dev
+- Glass animations for File Explorer, Start and the taskbar, on by default. File Explorer windows fold into their taskbar button when minimized, unfold from it when restored and draw together into a seam when closed. The Start menu opens and closes in the chosen style, and the taskbar pills ripple. Windows' own Animation effects setting turns them off too.
+- Glass animations for app windows, experimental and off by default. On Windows 11 24H2 and later DWM draws them itself, for app windows and File Explorer alike: a window opens, minimizes into its taskbar button, restores from it and closes in the chosen style, in 400 ms. On other Windows builds an overlay draws them, and Windows' own window animations pause while it is on.
+- Fifteen animation styles in three collections, listed below. Pick one, or turn on Random Motion: it picks a style from your favorites each time a window opens or is minimized, and closing or restoring that window uses the same style. With no favorites it shuffles all fifteen, and it does not repeat the previous style when it has two or more to choose from.
+- Reversing an animation halfway, such as closing Start while it opens, continues from the current frame in the same style.
+- The animations aim at the window's own taskbar button, also when Windows reports the button in the wrong place or a window title names another app.
+- File Explorer keeps its glass while it animates.
+- Windows no longer flash a black rectangle when they open or close.
+- Closing a window ripples the taskbar once. Hidden background windows of other programs no longer ripple it.
+- A window restored from the taskbar no longer shows up now and then without its animation.
+- When the desktop uses a floating-point format the animations cannot draw into, windows fall back to the Windows animations.
 
-- Addressed a Start close regression in 1.0.6.6-dev. The first native slide frame or a delayed hide confirmation no longer cancels the selected fold. Start handles the case where Windows reports the parked position without intermediate frames.
-- When the visual handoff is timely, the full snapshot folds toward Start. If Windows is already moving its icons, the same effect uses softened colors from the resting menu without displaying another set of icons. Both paths use one 340 ms timeline.
-- Extended the Start press area through the small gap below the taskbar pill. A cancelled press still returns to the live menu.
-- Corrected alpha coverage of bright highlights on the Start composition surface for the seven original optical effects. Random Motion selection is unchanged.
-- Added tests for late and missing replies, cached and uncached slides, and off-screen Direct3D rendering of all 15 styles. Live shell validation is pending.
+### Animation styles
 
-### 1.0.6.6-dev
+Classic Glass holds the first seven styles, Fluid Collection the next four and Signature Collection the last four.
 
-- Random Motion now draws from all 15 styles when no favorites are selected. With two or more eligible styles, a new draw skips the previous choice. A single favorite remains a deliberate single-style selection, with a hint in the GUI.
-- Start prepares the full menu snapshot on a primary button press over Start. Folding waits for dismissal. Dragging away, holding too long or cancelling returns control to the live menu.
-- Reworked the 1.0.6.5-dev close fallback after the 14 December recording showed the icons leaving before a second, empty glass animation. A late handoff now follows the native close using its original start time. It never recaptures and folds an empty background.
-- Added regression coverage for random pools, paired gestures, cancelled presses and delayed compositor acknowledgements. Live shell validation is pending.
+- Liquid Glass Droplet: a glass droplet sinks into the taskbar.
+- Chromatic Prism Sweep: a prism bends the light into spectral highlights.
+- Cracked Glass Shatter: the glass breaks into interlocking shards.
+- Birefringent RGB Split: three colour planes separate and come back together.
+- Iridescent Film Unzip: an iridescent film opens along a glowing seam.
+- Crystal Origami: glass panels fold into a diamond.
+- Diamond Cut: cut facets throw spectral highlights.
+- Tidal Curl: the window rolls into a clear glass cylinder.
+- Silk Current: optical fibres carry the picture along separate curves.
+- Frost Bloom: six branches of frost grow across the glass.
+- Amber Echo: six amber reflections recede into depth.
+- Opal Wings: opal butterfly wings change colour as they beat.
+- Gyro Glass: three glass rings turn on different axes.
+- Pearl Drift: floating pearls magnify parts of the window.
+- Molten Gold: softened glass flows into a pool of golden ripples.
 
-### 1.0.6.5-dev
+### Glass
 
-- Fixed the early duplicate search bar and icons introduced in 1.0.6.4-dev. Start keeps the original glass under the live menu while preparing the close animation off screen.
-- Start can request a visibility commit on deactivation. If the native slide has already removed the icons, the selected effect folds the remaining glass without bringing the icons back.
-- A missing confirmation now cancels the pending overlay after 220 ms instead of forcing a second menu onto the screen.
+- Green of the glass, a new slider under Color, sets how green Realistic glass turns at the edge and on the steep bezel. At 0 it keeps the grazing-angle reflection and the slow swells without the green. Cracked glass stays green.
+- The glass releases its large textures after 30 seconds without drawing, so an idle desktop holds less video memory.
 
-### 1.0.6.4-dev
+### Settings app
 
-- Addressed a double Start menu on close. A full-size snapshot now covers the native menu until the Start compositor confirms the hide for that gesture or the menu leaves the screen. A 220 ms timeout keeps the transition moving if confirmation is unavailable.
-- Reversing an opening now continues from its exact animation phase without waiting for another handoff.
+- The Fluid Glass tab has the two animation switches, the collection and style lists with a description of every style, a Favorites list and Random Motion.
 
-### 1.0.6.3-dev
+### Installer
 
-- Added Fluid Collection with Tidal Curl, Silk Current, Frost Bloom and Amber Echo.
-- Added Signature Collection with Opal Wings, Gyro Glass, Pearl Drift and Molten Gold. The original seven styles retain their IDs under Classic Glass.
-- Added Favorites and opt-in Random Motion to the Fluid Glass tab. With no favorites, the selected style is used. Changing the collection selects its first style.
-- Random Motion pairs open with close and minimize with restore separately for each window. Start keeps the same style when reversing direction. Removing a favorite excludes it from subsequent selections.
-- Fixed missing backgrounds on the compatibility overlay for app openings beyond the first two styles. Explorer and app overlays now keep one style for the entire animation.
-- Changed style notifications to invalidate the DWM motion cache for the next gesture. Added the favorites and random preferences to optional uninstall cleanup.
-
-### 1.0.6.2-dev
-
-- Start now uses the selected animation style for both opening and closing, including the first open and the first open after a pause.
-- When no recent, matching preview exists, the selected effect animates a tinted glass surface and fades into the live menu. A recent preview includes the menu content throughout the animation.
-- Fixed missed openings when Windows skips the first frame of the slide. The last few pixels of motion no longer invalidate an otherwise matching preview.
-- Reduced the transparent lead-in when Start opens with Iridescent Film Unzip. The full opening still lasts 360 ms.
-- Start reads the animation style at the beginning of each gesture. Reversing an opening keeps the same style and continues from the current frame.
-
-### 1.0.6.1-dev
-
-- Aligned the app window animation switch with the native DWM renderer on supported Windows builds. Existing app animation preferences are used when no native preference is set.
-- The master animation switch and Windows animation preference now apply to native window motion. Active window animations keep their initial style and duration.
-- Fixed delayed taskbar ripples after a quick minimize and restore.
-- When two windows match the same cached image, Explorer keeps normal glass drawing instead of assigning the image to both windows.
-- Start discards previews after display, theme, scale or menu host changes. It checks presentation and overlay errors before handing off to the animation.
-- On detection of an incompatible floating-point desktop target, window motion temporarily returns to the Windows animation path.
-- Large rendering textures are released on the next glass draw after 30 seconds of inactivity. Start reuses preview storage and verbose motion logging is off by default.
-- Uninstall cleanup includes the animation style, native window animation, duration and diagnostics preferences.
+- Uninstall can also remove the animation settings: style, favorites, Random Motion, app window animations, their length and the diagnostics switches.
 
 ## 1.0.6
 
