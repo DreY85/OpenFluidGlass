@@ -7,7 +7,6 @@
     <Link>
       <AdditionalLibraryDirectories>$(MSBuildThisFileDirectory)..\vcpkg_installed\x64-windows-static\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>KNSoft.SlimDetours.lib;spng_static.lib;zs.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <GenerateDebugInformation>false</GenerateDebugInformation>
     </Link>
   </ItemDefinitionGroup>
 </Project>

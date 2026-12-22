@@ -7,7 +7,6 @@
     <Link>
       <AdditionalLibraryDirectories>$(MSBuildThisFileDirectory)..\vcpkg_installed\x64-windows-static\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>wxmsw33u_core.lib;wxbase33u.lib;wxmsw33u_adv.lib;wxmsw33u_html.lib;wxmsw33u_aui.lib;wxmsw33u_propgrid.lib;wxmsw33u_richtext.lib;wxmsw33u_xrc.lib;wxbase33u_xml.lib;wxbase33u_net.lib;libpng16.lib;spng_static.lib;nanosvg.lib;nanosvgrast.lib;zs.lib;jpeg.lib;tiff.lib;libexpatMT.lib;pcre2-16.lib;pcre2-8.lib;lzma.lib;libwebp.lib;libwebpdecoder.lib;libwebpdemux.lib;libwebpmux.lib;libsharpyuv.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <GenerateDebugInformation>false</GenerateDebugInformation>
     </Link>
   </ItemDefinitionGroup>
 </Project>

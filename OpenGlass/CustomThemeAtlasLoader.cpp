@@ -723,11 +723,12 @@ void CustomThemeAtlasLoader::Update(GlassEngine::UpdateType type)
 	}
 }
 
-// TEMPORARY animation probe for dev builds. Remove it, or default it to off, before a release.
-// DWM animates window open, close, minimize and maximize itself and reads the motion from the theme class
-// "Animations" through three uxtheme imports. These pass-through hooks log every value DWM reads, so the storyboard
-// ids of each window action can be mapped. Each detour calls the real function and returns its result unchanged.
-// Listener: fluid-glass-tools\perf\animprobe.py. Turn it off with FluidGlassAnimProbe = 0 in the DWM key.
+// Window animation hooks. DWM animates window open, close, minimize and maximize itself and reads the motion from
+// the theme class "Animations" through three uxtheme imports. Each detour calls the real function first. It changes
+// the result only for storyboards 94, 95, 100 and 101, and only while Fluid window motion or the droplets are on
+// (RefreshWindowMotion). Every other read passes through unchanged. The diagnostic log (ProbeLog) stays silent
+// unless FluidGlassMotionDiagnostics = 1 in the DWM key. FluidGlassAnimProbe = 0 there turns these hooks off, and
+// with them the DWM-native window animations.
 namespace OpenGlass::CustomThemeAtlasLoader
 {
 	namespace
