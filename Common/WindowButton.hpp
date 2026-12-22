@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <cstdint>
+#include <numeric>
 
 namespace OpenGlass::WindowButton
 {
@@ -54,5 +55,25 @@ namespace OpenGlass::WindowButton
 			}
 		}
 		return false;
+	}
+
+	// Resolve in physical desktop pixels. A one-pixel shell placeholder is not
+	// an app button. Prefer the XAML match published for this particular HWND.
+	inline bool Center(HWND window, POINT& point) noexcept
+	{
+		using MinimizeRect = BOOL(WINAPI*)(HWND, LPRECT);
+		static const auto getRect = reinterpret_cast<MinimizeRect>(
+			GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetWindowMinimizeRect"));
+		if (!window || !getRect) return false;
+		RECT rect{};
+		if (!getRect(window, &rect) || IsRectEmpty(&rect)) return false;
+		POINT candidate{ std::midpoint(rect.left, rect.right), std::midpoint(rect.top, rect.bottom) };
+		if (rect.right - rect.left < MinButtonWidth && !Read(FindWindowW(HostClass, nullptr), window, candidate.x))
+		{
+			return false;
+		}
+		if (!MonitorFromPoint(candidate, MONITOR_DEFAULTTONULL)) return false;
+		point = candidate;
+		return true;
 	}
 }

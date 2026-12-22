@@ -6,10 +6,12 @@
 
 - Glass animations for File Explorer, Start and the taskbar, on by default. File Explorer windows fold into their taskbar button when minimized, unfold from it when restored and draw together into a seam when closed. The Start menu opens and closes in the chosen style, and the taskbar pills ripple. Windows' own Animation effects setting turns them off too.
 - Glass animations for app windows, experimental and off by default. On Windows 11 24H2 and later DWM draws them itself, for app windows and File Explorer alike: a window opens, minimizes into its taskbar button, restores from it and closes in the chosen style, in 400 ms. On other Windows builds an overlay draws them, and Windows' own window animations pause while it is on.
-- Fifteen animation styles in three collections, listed below. Pick one, or turn on Random Motion: it picks a style from your favorites each time a window opens or is minimized, and closing or restoring that window uses the same style. With no favorites it shuffles all fifteen, and it does not repeat the previous style when it has two or more to choose from.
+- Seventeen animation styles in three collections, listed below. Pick one, or turn on Random Motion: it picks a style from your favorites each time a window opens or is minimized, and closing or restoring that window uses the same style. With no favorites it shuffles all seventeen, and it does not repeat the previous style when it has two or more to choose from.
 - Reversing an animation halfway, such as closing Start while it opens, continues from the current frame in the same style.
 - The animations aim at the window's own taskbar button, also when Windows reports the button in the wrong place or a window title names another app.
 - File Explorer keeps its glass while it animates.
+- Eldritch Spark Portal scales its ring and sparks to the window so the glow fades before reaching the edge.
+- Window animations keep their colored edges and reflections over light windows and bright wallpapers.
 - Windows no longer flash a black rectangle when they open or close.
 - Closing a window ripples the taskbar once. Hidden background windows of other programs no longer ripple it.
 - A window restored from the taskbar no longer shows up now and then without its animation.
@@ -17,7 +19,7 @@
 
 ### Animation styles
 
-Classic Glass holds the first seven styles, Fluid Collection the next four and Signature Collection the last four.
+Classic Glass holds the first seven styles, Fluid Collection the next four and Signature Collection the last six.
 
 - Liquid Glass Droplet: a glass droplet sinks into the taskbar.
 - Chromatic Prism Sweep: a prism bends the light into spectral highlights.
@@ -34,6 +36,8 @@ Classic Glass holds the first seven styles, Fluid Collection the next four and S
 - Gyro Glass: three glass rings turn on different axes.
 - Pearl Drift: floating pearls magnify parts of the window.
 - Molten Gold: softened glass flows into a pool of golden ripples.
+- Eldritch Spark Portal opens a ring of golden sparks onto a blue planet. The ring reshapes around the live window.
+- Multiverse Incursion brings two cities together inside the window. A bolt of lightning connects the eclipse to the taskbar button.
 
 ### Glass
 
@@ -191,6 +195,7 @@ Classic Glass holds the first seven styles, Fluid Collection the next four and S
 
 ### Taskbar
 
+- Maximized windows no longer make the glass behind taskbar icons, the tray and the clock shrink on partial redraws.
 - Light rectangles with cyan edges no longer stay over the tray and clock pills of the floating taskbar. They appeared after a hover over the tray icons, and on the corners of the clock when the minute changed. Small redraws over a pill now keep the glass safety zone, so the glass no longer picks up an old frame.
 
 ## 1.0.2
@@ -232,6 +237,7 @@ Classic Glass holds the first seven styles, Fluid Collection the next four and S
 ### Taskbar
 
 - Hover, pressed and running app fills on the pills are stronger while the glass shows.
+- Tray and clock hover backgrounds follow the taskbar glass height and rounded corners when the theme or display scale changes.
 - A tiny hidden window that Explorer sometimes leaves under the taskbar no longer makes the pills redraw all the time.
 - Tooltips with dark text keep their own look.
 

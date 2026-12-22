@@ -68,16 +68,25 @@ int main(){
                 D3D11_MAPPED_SUBRESOURCE map{};
                 OK(context->Map(stage.Get(),0,D3D11_MAP_READ,0,&map));
                 UINT visible=0,invalid=0,hash=2166136261u;
+                // At these two poses the ring is complete and the taskbar stroke is gone.
+                // The spray must die out before the tightest possible surface boundary.
+                bool portal=style==OpenGlass::MotionSettings::Portal && (phase==.40f || phase==.60f);
+                UINT outside=0;
                 for(UINT y=0;y<H;y++){
                     auto* row=reinterpret_cast<UINT32*>(static_cast<BYTE*>(map.pData)+y*map.RowPitch);
                     for(UINT x=0;x<W;x++){
                         UINT px=row[x],a=px>>24;
                         if(a) ++visible;
+                        if(portal && a && (x<=181 || x>=181+w-1 || y<=18 || y>=18+h-1)) ++outside;
                         if((px&255)>a || ((px>>8)&255)>a || ((px>>16)&255)>a) ++invalid;
                         hash=(hash^px)*16777619u;
                     }
                 }
                 context->Unmap(stage.Get(),0);
+                if(portal && (outside || visible<w*h/4)){
+                    printf("Portal soft=%d phase=%f outside=%u visible=%u\n",soft,phase,outside,visible);
+                    return 4;
+                }
                 if(phase==.40f) hashes.insert(hash);
                 if((phase<.6f && visible<30) || (phase==1.f && visible) || invalid){
                     printf("soft=%d style=%u phase=%f visible=%u invalid=%u\n",soft,style,phase,visible,invalid);

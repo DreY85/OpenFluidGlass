@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "resource.h"
 #include "MotionAtlas.hpp"
+#include "MotionSettings.hpp"
 #include "Util.hpp"
 #include "WindowDropletRealizer.hpp"
 
@@ -55,6 +56,7 @@ void CWindowDropletRealizer::TrimIdleCopies() noexcept
 HRESULT CWindowDropletRealizer::Initialize(ID3D11Device* device)
 {
 	RETURN_IF_FAILED(MotionAtlas::Create(device, m_motionAtlas.put()));
+	RETURN_IF_FAILED(MotionAtlas::Create(device, m_cinematicAtlas.put(), true));
 	std::span<const UCHAR> vsBytes{};
 	RETURN_IF_FAILED(Util::GetResDataView(vsBytes, IDR_RCDATA_WINDOWDROPLET_VS));
 	RETURN_IF_FAILED(device->CreateVertexShader(vsBytes.data(), vsBytes.size_bytes(), nullptr, m_vertexShader.put()));
@@ -259,7 +261,8 @@ HRESULT CWindowDropletRealizer::Draw(
 
 	const D3D11_VIEWPORT viewport{ static_cast<float>(m_box.left), static_cast<float>(m_box.top), areaWidth, areaHeight, 0.f, 1.f };
 	ID3D11Buffer* const constantBuffers[]{ m_constantBuffer.get() };
-	ID3D11ShaderResourceView* const views[]{ m_compositeView.get(), m_backdropView.get(), m_motionAtlas.get() };
+	ID3D11ShaderResourceView* const views[]{ m_compositeView.get(), m_backdropView.get(),
+		frame.style >= MotionSettings::Portal ? m_cinematicAtlas.get() : m_motionAtlas.get() };
 	ID3D11SamplerState* const samplers[]{ m_samplerLinearClamp.get() };
 	context->IASetInputLayout(nullptr);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);

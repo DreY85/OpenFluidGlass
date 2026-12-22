@@ -24,6 +24,7 @@
     <ClInclude Include="$(MSBuildThisFileDirectory)CaptionTextHandler.hpp"><Link>Header Files\CaptionTextHandler.hpp</Link></ClInclude>
     <ClInclude Include="$(MSBuildThisFileDirectory)cpprt.hpp"><Link>Header Files\cpprt.hpp</Link></ClInclude>
     <ClInclude Include="$(MSBuildThisFileDirectory)CustomThemeAtlasLoader.hpp"><Link>Header Files\CustomThemeAtlasLoader.hpp</Link></ClInclude>
+    <ClInclude Include="$(MSBuildThisFileDirectory)PillGeometry.hpp"><Link>Header Files\PillGeometry.hpp</Link></ClInclude>
     <ClInclude Include="$(MSBuildThisFileDirectory)D3DGlassRealizer.hpp"><Link>Header Files\D3DGlassRealizer.hpp</Link></ClInclude>
     <ClInclude Include="$(MSBuildThisFileDirectory)DxgiPrivates.hpp"><Link>Header Files\DxgiPrivates.hpp</Link></ClInclude>
     <ClInclude Include="$(MSBuildThisFileDirectory)framework.hpp"><Link>Header Files\framework.hpp</Link></ClInclude>

@@ -823,6 +823,9 @@ HRESULT GlassRenderer::MyCDrawingContext_DrawGeometry(
 				g_renderFlag.set(RenderFlag_Backdrop, true);
 				if (g_params.pill)
 				{
+					// FillShapeWithBrush receives only the unoccluded part. Keep the
+					// original outline for the optics, including the transparent wave strip.
+					g_params.pillBounds = shapeWorldBounds;
 					GlassIntegrity::RememberDrawnPillGlass(
 						RectF::Transform2DBounds(
 							shapeWorldBounds,

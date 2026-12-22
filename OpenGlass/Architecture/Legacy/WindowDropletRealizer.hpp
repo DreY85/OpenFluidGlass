@@ -13,7 +13,7 @@ namespace OpenGlass
 	{
 		bool m_initialized{ false };
 		winrt::com_ptr<ID3D11VertexShader> m_vertexShader{ nullptr };
-		winrt::com_ptr<ID3D11ShaderResourceView> m_motionAtlas{ nullptr };
+		winrt::com_ptr<ID3D11ShaderResourceView> m_motionAtlas{ nullptr }, m_cinematicAtlas{ nullptr };
 		winrt::com_ptr<ID3D11PixelShader> m_pixelShader{ nullptr };
 		winrt::com_ptr<ID3D11Buffer> m_constantBuffer{ nullptr };
 		winrt::com_ptr<ID3D11SamplerState> m_samplerLinearClamp{ nullptr };

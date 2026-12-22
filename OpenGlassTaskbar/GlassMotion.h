@@ -27,7 +27,9 @@ namespace GlassMotion
 		OpalFold, OpalClose, OpalOpen,
 		GyroFold, GyroClose, GyroOpen,
 		PearlFold, PearlClose, PearlOpen,
-		GoldFold, GoldClose, GoldOpen
+		GoldFold, GoldClose, GoldOpen,
+		PortalFold, PortalClose, PortalOpen,
+		IncursionFold, IncursionClose, IncursionOpen
 	};
 
 	inline constexpr Layer FoldLayer(DWORD style) noexcept
@@ -42,7 +44,7 @@ namespace GlassMotion
 	{
 		return OpenGlass::MotionSettings::Style(style) ? static_cast<Layer>(8 + 3 * style) : Layer::DropletOpen;
 	}
-	static_assert(OpenLayer(OpenGlass::MotionSettings::StyleCount - 1) == Layer::GoldOpen);
+	static_assert(OpenLayer(OpenGlass::MotionSettings::StyleCount - 1) == Layer::IncursionOpen);
 
 	inline constexpr bool IsOpenLayer(Layer layer) noexcept
 	{
@@ -142,7 +144,7 @@ namespace GlassMotion
 		Ptr<ID3D11DeviceContext> m_commands;
 		Ptr<ID3D11VertexShader> m_vs;
 		Ptr<ID3D11PixelShader> m_ps;
-		Ptr<ID3D11ShaderResourceView> m_motionAtlas;
+		Ptr<ID3D11ShaderResourceView> m_motionAtlas, m_cinematicAtlas;
 		Ptr<ID3D11Buffer> m_parameters, m_indices;
 		Ptr<ID3D11SamplerState> m_sampler;
 		Ptr<ID3D11BlendState> m_blend;

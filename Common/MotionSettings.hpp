@@ -26,7 +26,9 @@ namespace OpenGlass::MotionSettings
 		return !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) || animate;
 	}
 
-	inline constexpr DWORD StyleCount = 15;
+	inline constexpr DWORD StyleCount = 17;
+	inline constexpr DWORD Portal = 15, Incursion = 16;
+	static_assert(StyleCount <= 24); // selection reserves the low byte for the fixed ID
 	inline constexpr DWORD AllStyles = (1u << StyleCount) - 1;
 	inline constexpr DWORD Style(DWORD style) noexcept
 	{
@@ -74,7 +76,7 @@ namespace OpenGlass::MotionSettings
 
 	// Two independent histories per HWND. A minimize/restore must not replace the style
 	// chosen at open. Bounded storage, no heap, locks or external calls in the lookup.
-	// Slot = 32-bit Windows handle, 4-bit style, direction, 27-bit millisecond stamp.
+	// Slot = 32-bit Windows handle, 5-bit style, direction, 26-bit millisecond stamp.
 	class PairHistory
 	{
 		std::array<std::atomic<ULONGLONG>, 512> m_slots{};
@@ -101,13 +103,13 @@ namespace OpenGlass::MotionSettings
 					{
 						break;
 					}
-					const DWORD previous = (old >> 32) & 15;
-					const bool opening = ((old >> 36) & 1) != 0;
-					const DWORD age = (now - static_cast<DWORD>(old >> 37)) & 0x7ffffff;
+					const DWORD previous = (old >> 32) & 31;
+					const bool opening = ((old >> 37) & 1) != 0;
+					const DWORD age = (now - static_cast<DWORD>(old >> 38)) & 0x3ffffff;
 					const bool duplicate = opening == begin && age < 250;
 					const bool reuse = matches && (pool & (1u << previous)) && (duplicate || (!begin && opening));
 					const DWORD style = reuse ? previous : fresh;
-					const ULONGLONG next = key | (ULONGLONG(style) << 32) | (ULONGLONG(begin) << 36) | (ULONGLONG(now) << 37);
+					const ULONGLONG next = key | (ULONGLONG(style) << 32) | (ULONGLONG(begin) << 37) | (ULONGLONG(now) << 38);
 					if (slot.compare_exchange_strong(old, next, std::memory_order_relaxed))
 					{
 						if (!reuse)

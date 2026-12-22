@@ -25,7 +25,7 @@ Vertex VS(uint id : SV_VertexID)
 	float2 uv = float2(id % (columns+1), id / (columns+1)) / float2(columns,rows);
 	float2 p = rect.xy + uv*rect.zw;
 	float2 source = uv;
-	if (layer==1 || layer==2 || layer==8 || (layer>=9 && layer<=50))
+	if (layer==1 || layer==2 || layer==8 || (layer>=9 && layer<=56))
 	{
 		// Full-viewport quad so both Liquid Glass Droplet and Chromatic Prism Sweep render with subpixel precision anywhere inside bounds.
 		p = uv * viewport;
@@ -416,11 +416,11 @@ float4 PS(Vertex v) : SV_Target
 	float2 c0 = rect.xy + 0.5 * rect.zw;
 	float2 hs0 = 0.5 * rect.zw;
 
-	[branch] if (layer >= 27 && layer <= 50)
+	[branch] if (layer >= 27 && layer <= 56)
 	{
 		uint action = (layer - 27) % 3;
 		bool opening = action == 2;
-		return MotionLab::Render(7 + (layer - 27) / 3, px, rect, action == 0 ? anchor : c0, opening ? 1. - t : t, opening);
+		return MotionLab::Render(7 + (layer - 27) / 3, px, rect, action == 0 || layer >= 51 ? anchor : c0, opening ? 1. - t : t, opening);
 	}
 
 	// ---- LAYER 1: Liquid Glass Droplet Minimize (0->1) & Restore (1->0) ----

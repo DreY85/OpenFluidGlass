@@ -27,9 +27,10 @@
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Automation.h>
 #include <winrt/Windows.UI.Xaml.Automation.Peers.h>
+#include <cwchar>
 #include <cwctype>
 #include "pilllog.h"
-#include "pillshare.h"
+#include "pilllayout.h"
 #include "engraving.h"
 #include "fillboost.h"
 
@@ -106,6 +107,8 @@ namespace
 		{
 			if (mutation == Add)
 			{
+				// Only mark new backgrounds here. Measure after XAML has laid them out.
+				if (m_started && element.Name && std::wcscmp(element.Name, L"BackgroundBorder") == 0) m_trayDirty = true;
 				// Diagnostics for a TAP that never finds the taskbar: do additions reach it at all, and does it still look?
 				const unsigned adds = ++m_adds;
 				if (adds == 1 || adds == 10 || adds == 100 || adds == 1000 || adds == 10000)
@@ -292,7 +295,7 @@ namespace
 		// Windows draws a square-cornered hover background behind each tray button. On the light glass it showed as a
 		// grey block over the pill. While our pills are up, the tall layers of the tray and app buttons (their
 		// backgrounds, never the icons) get the pill's rounding, and the empty ones, which only paint a background,
-		// are also shrunk to fit inside their pill: the buttons are as tall as the taskbar and reach into the gap
+		// are also fitted inside their pill: the buttons are as tall as the taskbar and reach into the gap
 		// between pills. They follow the pill size and radius settings live.
 		// Everything gets its own corners and size back when the pills go away.
 		struct Rounded
@@ -304,6 +307,7 @@ namespace
 			int64_t fillToken{ -1 };	// watches the fill of a hover background
 		};
 
+		enum class HoverFit { Clip, TrayHorizontal, TrayVertical };
 		static constexpr float HoverInset = 2;	// DIPs between a hover background and the edge of its pill
 
 		static wux::DependencyProperty CornerProperty(const wux::DependencyObject& node)
@@ -797,7 +801,7 @@ namespace
 			}
 		}
 
-		void RoundTray(const wux::DependencyObject& node, int depth, const std::vector<winrt::Windows::Foundation::Rect>& pills, double pillRadius, double minHeight)
+		void RoundTray(const wux::DependencyObject& node, int depth, const std::vector<winrt::Windows::Foundation::Rect>& pills, double pillRadius, double minHeight, HoverFit fit)
 		{
 			const int count = wux::Media::VisualTreeHelper::GetChildrenCount(node);
 			for (int index = 0; index < count; ++index)
@@ -812,9 +816,13 @@ namespace
 					if (m_roundedNodes.insert(key).second)
 						m_rounded.push_back({ winrt::make_weak(child), property, child.ReadLocalValue(property), child.ReadLocalValue(wux::UIElement::RenderTransformProperty()), key, WatchFill(child, empty) });
 					const auto& rounded = *std::find_if(m_rounded.begin(), m_rounded.end(), [key](const Rounded& r) { return r.key == key; });
-					FitHover(element, property, rounded, empty, pills, pillRadius);
+					// Stretch only the tray's decorative border. The control, icon,
+					// keyboard focus visual and hit area retain their native layout.
+					const bool background = fit != HoverFit::Clip && empty && element.Name() == L"BackgroundBorder"
+						&& child.try_as<wux::Controls::Border>();
+					FitHover(element, property, rounded, empty, pills, pillRadius, background ? fit : HoverFit::Clip);
 				}
-				if (depth > 0) RoundTray(child, depth - 1, pills, pillRadius, minHeight);
+				if (depth > 0) RoundTray(child, depth - 1, pills, pillRadius, minHeight, fit);
 			}
 		}
 
@@ -844,7 +852,7 @@ namespace
 
 		// pillRadius is the corner radius of the pills in DIPs. A hover inside keeps the same distance to the pill edge
 		// all around its corners, so it is rounded by that radius less the inset, and never past a capsule.
-		static void FitHover(const wux::FrameworkElement& element, const wux::DependencyProperty& property, const Rounded& rounded, bool empty, const std::vector<winrt::Windows::Foundation::Rect>& pills, double pillRadius)
+		static void FitHover(const wux::FrameworkElement& element, const wux::DependencyProperty& property, const Rounded& rounded, bool empty, const std::vector<winrt::Windows::Foundation::Rect>& pills, double pillRadius, HoverFit fit)
 		{
 			using winrt::Windows::Foundation::Rect;
 			// Measured without our own transform, which TransformToVisual would include.
@@ -858,8 +866,14 @@ namespace
 				for (const Rect& pill : pills)
 				{
 					if (centerX < pill.X || centerX > pill.X + pill.Width || centerY < pill.Y || centerY > pill.Y + pill.Height) continue;
-					const float left = (std::max)(own.X, pill.X + HoverInset), top = (std::max)(own.Y, pill.Y + HoverInset);
-					const float right = (std::min)(own.X + own.Width, pill.X + pill.Width - HoverInset), bottom = (std::min)(own.Y + own.Height, pill.Y + pill.Height - HoverInset);
+					// The native 40 DIP background on a 48 DIP tray must also be able to
+					// grow across the bar. Along the bar never cover the next button.
+					const float x0 = pill.X + HoverInset, x1 = pill.X + pill.Width - HoverInset;
+					const float y0 = pill.Y + HoverInset, y1 = pill.Y + pill.Height - HoverInset;
+					const float left = fit == HoverFit::TrayVertical ? x0 : (std::max)(own.X, x0);
+					const float right = fit == HoverFit::TrayVertical ? x1 : (std::min)(own.X + own.Width, x1);
+					const float top = fit == HoverFit::TrayHorizontal ? y0 : (std::max)(own.Y, y0);
+					const float bottom = fit == HoverFit::TrayHorizontal ? y1 : (std::min)(own.Y + own.Height, y1);
 					if (right - left < 1 || bottom - top < 1) break;
 					target = { left, top, right - left, bottom - top };
 					fitted = true;
@@ -872,10 +886,13 @@ namespace
 				scaleX = target.Width / own.Width;
 				scaleY = target.Height / own.Height;
 				wux::Media::MatrixTransform transform;
-				transform.Matrix({ scaleX, 0, 0, scaleY, target.X - own.X, target.Y - own.Y });
+				const auto origin = element.RenderTransformOrigin();
+				transform.Matrix({ scaleX, 0, 0, scaleY,
+					target.X - own.X + origin.X * element.ActualWidth() * (scaleX - 1.0),
+					target.Y - own.Y + origin.Y * element.ActualHeight() * (scaleY - 1.0) });
 				element.RenderTransform(transform);
 			}
-			// The radius applies before the shrink, so it is scaled back up along the short side.
+			// The radius applies before scaling, so it is scaled back up along the short side.
 			const double width = element.ActualWidth() * scaleX, height = element.ActualHeight() * scaleY;
 			const double shown = (std::min)((std::min)(width, height) / 2, (std::max)(0.0, pillRadius - HoverInset));
 			const double radius = width < height ? shown / scaleX : shown / scaleY;
@@ -939,32 +956,19 @@ namespace
 			bool Empty() const { return end <= start; }
 		};
 
-		// The pills as the host draws them, in DIPs on the taskbar (Layout in pillhost.cpp does the same in pixels):
-		// as tall as the Height setting, centered, Padding beyond the icons and half the Gap between tray and clock.
-		static std::vector<winrt::Windows::Foundation::Rect> Pills(const winrt::Windows::Foundation::Rect& frame, const Span& apps, const Span& tray, const Span& clock, const PillStyle& style)
+		// XAML uses DIPs. Convert back only after applying the host's pixel rounding.
+		static std::vector<winrt::Windows::Foundation::Rect> Pills(const winrt::Windows::Foundation::Rect& frame,
+			const RECT (&groups)[PillCount], const PillStyle& style, double scale)
 		{
-			const double padding = style.padding, halfGap = style.gap / 2.0;
-			const double across = tray.vertical ? frame.Width : frame.Height;
-			const double thickness = (std::min)(static_cast<double>(style.height), across);
-			const double side = (tray.vertical ? frame.X : frame.Y) + (across - thickness) / 2;
+			RECT bounds[PillCount]{};
+			TaskbarLayout::Layout(groups, std::lround((frame.X + frame.Width) * scale),
+				std::lround((frame.Y + frame.Height) * scale), scale, style, bounds);
 			std::vector<winrt::Windows::Foundation::Rect> pills;
-			const auto add = [&](double start, double end)
+			for (const RECT& r : bounds)
 			{
-				if (end <= start) return;
-				if (tray.vertical) pills.push_back({ float(side), float(start), float(thickness), float(end - start) });
-				else pills.push_back({ float(start), float(side), float(end - start), float(thickness) });
-			};
-			if (!apps.Empty()) add(apps.start - padding, apps.end + padding);
-			if (style.join || tray.Empty() || clock.Empty())
-			{
-				const double start = (std::min)(tray.Empty() ? 1e9 : tray.start, clock.Empty() ? 1e9 : clock.start);
-				const double end = (std::max)(tray.Empty() ? -1e9 : tray.end, clock.Empty() ? -1e9 : clock.end);
-				add(start - padding, end + padding / 2);
-			}
-			else
-			{
-				add(tray.start - padding, tray.end - halfGap);
-				add(clock.start + halfGap, clock.end + padding / 2);
+				if (IsRectEmpty(&r)) continue;
+				pills.push_back({ float(r.left / scale), float(r.top / scale),
+					float((r.right - r.left) / scale), float((r.bottom - r.top) / scale) });
 			}
 			return pills;
 		}
@@ -1042,6 +1046,7 @@ namespace
 				winrt::Windows::Foundation::Rect frame{};
 				if (!Bounds(m_frame, frame)) return;
 				const double scale = m_frame.XamlRoot() ? m_frame.XamlRoot().RasterizationScale() : 1.0;
+				if (!(scale > 0) || !std::isfinite(scale)) return;
 				// On the left or right of the screen the taskbar is a tall band and its groups follow each other downwards.
 				const bool vertical = frame.Height > frame.Width;
 
@@ -1098,15 +1103,32 @@ namespace
 				const bool groupsSame = m_published && memcmp(next, m_last, sizeof(next)) == 0;
 				const bool buttonsSame = m_published && nextButtonCount == m_lastButtonCount
 					&& memcmp(nextButtons, m_lastButtons, sizeof(PillButton) * nextButtonCount) == 0;
-				if (groupsSame && buttonsSame) return;
-				if (!groupsSame)
+				// A theme switch can recreate the background without moving any tray buttons.
+				const auto theme = m_trayGrid.ActualTheme();
+				const bool refit = !groupsSame || theme != m_hoverTheme || scale != m_hoverScale || m_trayDirty;
+				if (refit)
 				{
-					// The buttons changed, the pills just came up or their look changed: the hovers follow the pills again.
-					const auto pills = Pills(frame, apps, tray, clock, m_style);
-					const double pillRadius = m_style.radius / 100.0 / scale;
-					RoundTray(m_trayGrid, HoverDepth, pills, pillRadius, MinRoundedHeight);
+					const auto pills = Pills(frame, next, m_style, scale);
+					// The stored value is already in hundredths of a logical pixel.
+					const double pillRadius = m_style.radius / 100.0;
+					// XAML may recycle a released element's address for a new theme template.
+					// Drop expired entries before matching by identity and restoring transforms.
+					std::erase_if(m_rounded, [this](const Rounded& entry)
+					{
+						if (entry.node.get()) return false;
+						m_roundedNodes.erase(entry.key);
+						return true;
+					});
+					m_trayDirty = false;
+					RoundTray(m_trayGrid, HoverDepth, pills, pillRadius, MinRoundedHeight,
+						vertical ? HoverFit::TrayVertical : HoverFit::TrayHorizontal);
 					// App icons can be set larger than the tray's, so a layer has to be taller than the icon to count.
-					RoundTray(m_repeater, HoverDepth, pills, pillRadius, (std::max)(MinRoundedHeight, m_iconSize + 4.0));
+					if (!groupsSame || theme != m_hoverTheme || scale != m_hoverScale)
+					{
+						RoundTray(m_repeater, HoverDepth, pills, pillRadius, (std::max)(MinRoundedHeight, m_iconSize + 4.0), HoverFit::Clip);
+					}
+					m_hoverTheme = theme;
+					m_hoverScale = scale;
 					if (!m_trayDumped)
 					{
 						m_trayDumped = true;
@@ -1114,6 +1136,7 @@ namespace
 						DumpTray(m_repeater, HoverDepth, 0);
 					}
 				}
+				if (groupsSame && buttonsSame) return;
 				memcpy(m_last, next, sizeof(next));
 				m_lastButtonCount = nextButtonCount;
 				if (nextButtonCount > 0) memcpy(m_lastButtons, nextButtons, sizeof(PillButton) * nextButtonCount);
@@ -1159,6 +1182,9 @@ namespace
 		std::set<void*> m_roundedNodes;
 		FillBoost m_boost;
 		bool m_trayDumped{};
+		bool m_trayDirty{};
+		double m_hoverScale{};
+		wux::ElementTheme m_hoverTheme{ wux::ElementTheme::Default };
 		PillStyle m_style{};
 		HaloStyle m_halo{};
 		HaloSettings m_haloSettings{};

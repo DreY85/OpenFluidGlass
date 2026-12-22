@@ -13,7 +13,7 @@ cbuffer Droplet : register(b0)
 	float t;			// 0 when the droplet starts, 1 when it is done
 	float scale;		// physical pixels per logical pixel
 	uint kind;			// CTopLevelWindow3D::WindowAnimationType: 1 open, 3 minimize, 5 restore, 6 close
-	uint style;			// FluidGlassMotionStyle: 0..6 Classic, 7..10 Fluid, 11..14 Signature
+	uint style;			// FluidGlassMotionStyle: 0..6 Classic, 7..10 Fluid, 11..16 Signature
 };
 Texture2D composite : register(t0);	// the area after DWM drew the window
 Texture2D backdrop : register(t1);	// the same area before
@@ -21,6 +21,18 @@ SamplerState linearClamp : register(s0);
 
 static const float pi = 3.14159265;
 float bell(float x) { return exp(-x * x); }
+
+// DWM already contains the desktop and window. On a bright surface the strongest
+// reflected channel needs room before UNORM conversion, as on a premultiplied
+// overlay. Attenuate only the underlying pixel, leaving the light's RGB ratios
+// and white specular cores intact. No light means an exact pass-through.
+float3 GlassLight(float3 base, float3 reflected)
+{
+	float peak = saturate(max(reflected.r, max(reflected.g, reflected.b)));
+	float brightness = dot(base, float3(.2126, .7152, .0722));
+	float overlap = peak * saturate((brightness - .16) * 1.65);
+	return base * (1. - overlap) + reflected;
+}
 
 // Both copies hold the area at their top left. Reads stay inside it.
 float4 CopyAt(Texture2D source, float2 p)
@@ -105,7 +117,7 @@ float4 RenderGlassDroplet(float2 px, float2 c, float2 hs, float expN, float lens
 			+ spec * float3(0.97, 0.99, 1.0)
 			+ caustic * float3(0.65, 0.86, 1.0);
 
-		col = saturate(col + addLight);
+		col = saturate(GlassLight(col, addLight));
 		outRgb = col * bodyAlpha + outRgb * (1.0 - bodyAlpha);
 		outA   = saturate(bodyAlpha + outA * (1.0 - bodyAlpha));
 	}
@@ -274,7 +286,7 @@ float4 DropletSeam(float2 px)
 	return float4(finalRgb, 1.0);
 }
 
-// ---- STYLE 1: "Unda de Prisma & Dispersie Optica" (Chromatic Prism Sweep — Open, Close, Minimize, Restore) ----
+// ---- STYLE 1: "Unda de Prisma & Dispersie Optica" (Chromatic Prism Sweep â€” Open, Close, Minimize, Restore) ----
 
 float3 SampleWindowChromatic(float2 uv, float2 dUV)
 {
@@ -363,7 +375,7 @@ float4 RenderPrismSweepBody(float2 px, float tWave)
 		+ warmEdge * float3(1.00, 0.72, 0.52) * 0.32
 		+ glint    * float3(0.85, 0.94, 1.00)) * fadeEnd;
 
-	col = saturate(col + sheen);
+	col = saturate(GlassLight(col, sheen));
 	return float4(col * alpha, alpha);
 }
 
@@ -500,7 +512,7 @@ float4 PrismFold(float2 px)
 				+ max(waveWarm, rimWarm) * float3(1.00, 0.72, 0.52) * 0.32
 				+ glint * float3(0.85, 0.94, 1.00);
 
-			col = saturate(col + sheen);
+			col = saturate(GlassLight(col, sheen));
 			outC.rgb = col * bodyAlpha + outC.rgb * (1.0 - bodyAlpha);
 			outC.a   = saturate(bodyAlpha + outC.a * (1.0 - bodyAlpha));
 		}
@@ -512,7 +524,7 @@ float4 PrismFold(float2 px)
 	return float4(finalRgb, 1.0);
 }
 
-// ---- STYLE 2: "Sticla Crapata" (Cracked Glass Shatter — Open, Close, Minimize, Restore) ----
+// ---- STYLE 2: "Sticla Crapata" (Cracked Glass Shatter â€” Open, Close, Minimize, Restore) ----
 
 float CrackHash(int2 p, uint seed)
 {
@@ -626,7 +638,7 @@ float3 ShadeGlassShard(int2 id, float2 pRest, float2 winSize, float edgePx, floa
 		+ weldGlow * lerp(emeraldEdge, crystalWhite, 0.68) * 1.15
 		+ faceSweep * float3(0.86, 0.96, 1.00);
 
-	return saturate(col + addLight);
+	return saturate(GlassLight(col, addLight));
 }
 
 // Cracked Close (kind == 6): impact near top-right X button -> diagonal crack propagation -> 3D shattering shards with gravity.
@@ -708,7 +720,7 @@ float4 CrackedSeam(float2 px)
 		float impEnv = bell((t - 0.05) / 0.085);
 		float dI = length(px - impPx) / max(22.0 * scale, 1.0);
 		float glow = exp(-dI * dI) * impEnv * 0.72;
-		finalRgb = saturate(finalRgb + float3(0.75, 0.98, 0.92) * glow);
+		finalRgb = saturate(GlassLight(finalRgb, float3(0.75, 0.98, 0.92) * glow));
 	}
 
 	float meet = 1.0 - smoothstep(0.0, 0.05, t);
@@ -931,7 +943,7 @@ float4 RenderBirefringent(float2 px)
 		+ float3(0.24, 1.0, 0.78) * gR * 0.85
 		+ float3(0.32, 0.58, 1.0) * bR * 0.95;
 	float snap = (isOpen || kind == 5) ? bell((t - 0.80) / 0.065) * gM * 0.34 : 0.0;
-	finalRgb = saturate(finalRgb + spectralRim + snap * float3(0.92, 0.97, 1.0));
+	finalRgb = saturate(GlassLight(finalRgb, spectralRim + snap * float3(0.92, 0.97, 1.0)));
 
 	float meet = isOpen ? smoothstep(0.84, 1.0, t) : (kind == 5 ? smoothstep(0.82, 1.0, t) : 1.0 - smoothstep(0.0, 0.05, t));
 	if (meet > 0.0) finalRgb = lerp(finalRgb, FrameAt(px), meet);
@@ -1003,8 +1015,8 @@ float4 RenderSoapUnzip(float2 px)
 		float wake = bell((s + 0.045) / 0.042) * env * winMask;
 		float mist = pow(max(sin(lp.x * 0.37 + ft * 18.0) * cos(lp.y * 0.41 - ft * 14.0), 0.0), 10.0) * wake;
 
-		float3 beadRgb = saturate(col + irid * (bead * 0.92 + filmSheen) + beadCore * float3(0.96, 0.99, 1.0) * 0.95);
-		finalRgb = saturate(lerp(bg, beadRgb, filmAlpha) + mist * irid * 1.4);
+		float3 beadRgb = saturate(GlassLight(col, irid * (bead * 0.92 + filmSheen) + beadCore * float3(0.96, 0.99, 1.0) * 0.95));
+		finalRgb = saturate(GlassLight(lerp(bg, beadRgb, filmAlpha), mist * irid * 1.4));
 	}
 
 	float meet = isOpen ? smoothstep(0.84, 1.0, t) : (kind == 5 ? smoothstep(0.82, 1.0, t) : 1.0 - smoothstep(0.0, 0.05, t));
@@ -1063,7 +1075,7 @@ float4 RenderCrystalOrigami(float2 px)
 		float3 col = SampleWindowChromatic(uv, sgn * (0.025 * env));
 		float creaseGlow = bell(abs(diaSdf) / max(3.0 * scale, 1.0)) * env;
 		float spec = pow(max(sin(pFold2 * pi * 0.9), 0.0), 2.5) * 0.35;
-		col = saturate(col + creaseGlow * float3(0.70, 0.94, 1.0) * 0.95 + spec * float3(0.85, 0.96, 1.0));
+		col = saturate(GlassLight(col, creaseGlow * float3(0.70, 0.94, 1.0) * 0.95 + spec * float3(0.85, 0.96, 1.0)));
 		finalRgb = lerp(finalRgb, col, diaMask);
 	}
 
@@ -1083,7 +1095,7 @@ float4 RenderCrystalOrigami(float2 px)
 			float glassAlpha = (cosF1 < 0.0) ? (0.76 * wingMask) : wingMask;
 			float glint = foldAng * (0.45 + 0.45 * saturate(1.0 - origExceed * 1.4));
 			float hinge = bell(abs(dCrease) * pxScale / max(2.6 * scale, 1.0)) * env;
-			wCol = saturate(wCol + glint * float3(0.65, 0.90, 1.0) * 0.58 + hinge * float3(0.94, 0.99, 1.0) * 0.95);
+			wCol = saturate(GlassLight(wCol, glint * float3(0.65, 0.90, 1.0) * 0.58 + hinge * float3(0.94, 0.99, 1.0) * 0.95));
 			finalRgb = lerp(finalRgb, wCol, glassAlpha);
 		}
 	}
@@ -1159,7 +1171,7 @@ float4 RenderDiamondCut(float2 px)
 		float3 fire = 0.55 + 0.45 * cos(firePhase + float3(0.0, 2.094, 4.188));
 		float facetGlint = pow(max(dot(facetN, normalize(float2(-0.6, -0.8))), 0.0), 3.0) * crown * env;
 
-		col = saturate(col + fire * (facetEdge * 0.72 + facetGlint * 0.45) + (tableRing + outerRim) * float3(0.94, 0.98, 1.0) * 0.75);
+		col = saturate(GlassLight(col, fire * (facetEdge * 0.72 + facetGlint * 0.45) + (tableRing + outerRim) * float3(0.94, 0.98, 1.0) * 0.75));
 		finalRgb = lerp(bg, col, alpha);
 	}
 
@@ -1173,11 +1185,11 @@ float4 RenderDiamondCut(float2 px)
 
 float4 main(float4 position : SV_Position) : SV_Target
 {
-	[branch] if (style >= 7 && style <= 14)
+	[branch] if (style >= 7 && style <= 16)
 	{
 		const bool reverse = kind == 1 || kind == 5;
 		float phase = reverse ? 1. - t : t;
-		float2 destination = kind == 3 || kind == 5 ? anchor : windowRect.xy + .5 * windowRect.zw;
+		float2 destination = kind == 3 || kind == 5 || style >= 15 ? anchor : windowRect.xy + .5 * windowRect.zw;
 		float4 animated = MotionLab::Render(style, position.xy, windowRect, destination, phase, true);
 		float meet = 1. - smoothstep(0., reverse ? .16 : .05, phase);
 		if (meet > 0.) animated.rgb = lerp(animated.rgb, FrameAt(position.xy), meet);

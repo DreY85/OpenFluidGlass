@@ -18,7 +18,7 @@
 #include <string>
 #include <thread>
 #include "pilllog.h"
-#include "pillshare.h"
+#include "pilllayout.h"
 #include "startshare.h"
 #include "dockmotion.h"
 #include "startlens.h"
@@ -516,52 +516,6 @@ namespace
 		high = std::lround(middle + half);
 	}
 
-	RECT Transposed(const RECT& r)
-	{
-		return { r.top, r.left, r.bottom, r.right };
-	}
-
-	// Turns the groups the TAP reports into pill rectangles, relative to the taskbar. On a side of the screen
-	// the taskbar is a tall band: there the layout runs on the groups turned on their side, then turns the pills back,
-	// so "height" is the pill's thickness across the band and padding and gap run along it.
-	void Layout(const RECT (&reported)[PillCount], int barWidth, int barHeight, double scale, RECT (&pills)[PillCount])
-	{
-		const bool vertical = barHeight > barWidth;
-		RECT groups[PillCount];
-		for (UINT i = 0; i < PillCount; ++i) groups[i] = vertical ? Transposed(reported[i]) : reported[i];
-		if (vertical) barWidth = barHeight;
-		const auto px = [scale](int value) { return static_cast<LONG>(std::lround(value * scale)); };
-		const LONG padding = px(g_settings.padding), halfGap = px(g_settings.gap) / 2;
-		const auto make = [&](const RECT& group, LONG left, LONG right) -> RECT
-		{
-			if (group.right <= group.left) return {};
-			const LONG height = std::min<LONG>(px(g_settings.height), group.bottom - group.top);
-			const LONG top = (group.top + group.bottom - height) / 2;
-			return { std::max<LONG>(left, 0), top, std::min<LONG>(right, barWidth), top + height };
-		};
-		const RECT& apps = groups[0];
-		const RECT& tray = groups[1];
-		const RECT& clock = groups[2];
-		pills[0] = make(apps, apps.left - padding, apps.right + padding);
-		if (g_settings.join || tray.right <= tray.left || clock.right <= clock.left)
-		{
-			RECT both{};
-			UnionRect(&both, &tray, &clock);
-			pills[1] = make(both, both.left - padding, both.right + padding / 2);
-			pills[2] = {};
-		}
-		else
-		{
-			// The tray and the clock touch, so each gives up half the gap.
-			pills[1] = make(tray, tray.left - padding, tray.right - halfGap);
-			pills[2] = make(clock, clock.left + halfGap, clock.right + padding / 2);
-		}
-		if (vertical)
-		{
-			for (auto& pill : pills) pill = Transposed(pill);
-		}
-	}
-
 	// The explorer that will become the shell, before it has built its taskbar: the newest explorer.exe
 	// in this session. At sign-in, explorer starts about 20 s before the taskbar window appears, and a
 	// TAP loaded right away is ready when the taskbar's XAML starts, while one loaded once the window is
@@ -948,7 +902,7 @@ namespace
 		{
 			const bool tall = bar.bottom - bar.top > bar.right - bar.left;
 			KeepCentered(groups[0], tall ? bar.bottom - bar.top : bar.right - bar.left, tall, dpi / 96.0);
-			Layout(groups, bar.right - bar.left, bar.bottom - bar.top, dpi / 96.0, pills);
+			TaskbarLayout::Layout(groups, bar.right - bar.left, bar.bottom - bar.top, dpi / 96.0, g_settings, pills);
 		}
 		const bool topmost = tray && (GetWindowLongW(tray, GWL_EXSTYLE) & WS_EX_TOPMOST);
 		// A pill that shows again, or a taskbar moved to another side or screen, jumps straight to its place.

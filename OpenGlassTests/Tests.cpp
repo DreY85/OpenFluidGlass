@@ -3170,7 +3170,7 @@ namespace
 	{
 		using namespace OpenGlass::MotionSettings;
 		using namespace GlassMotion;
-		Check(Style(15) == 0 && Style(MAXDWORD) == 0);
+		Check(Style(StyleCount) == 0 && Style(MAXDWORD) == 0);
 		Check(Selection([](PCWSTR, DWORD fallback) { return fallback; }) == 0);
 		for (DWORD i = 0; i < StyleCount; ++i)
 		{
@@ -3181,8 +3181,8 @@ namespace
 			Check(static_cast<UINT>(FoldLayer(i)) == (i ? 6 + i * 3 : 1));
 			Check(static_cast<UINT>(CloseLayer(i)) == (i ? 7 + i * 3 : 2));
 		}
-		Check(OpenLayer(99) == Layer::DropletOpen && FoldLayer(15) == Layer::Fold);
-		constexpr DWORD pool = (1u << 7) | (1u << 12) | (1u << 14);
+		Check(OpenLayer(99) == Layer::DropletOpen && FoldLayer(StyleCount) == Layer::Fold);
+		constexpr DWORD pool = (1u << 7) | (1u << 12) | (1u << 14) | (1u << Portal) | (1u << Incursion);
 		auto config = [](DWORD favorites, DWORD random)
 		{
 			return Selection([=](PCWSTR name, DWORD)
@@ -3193,7 +3193,7 @@ namespace
 				return favorites;
 			});
 		};
-		Check(config(0, 1) == 3 && config(1u << 28, 1) == 3 && config(pool, 0) == 3);
+		Check(config(0, 1) == ((AllStyles << 8) | 3) && config(1u << 28, 1) == config(0, 1) && config(pool, 0) == 3);
 		const DWORD selection = config(pool | (1u << 23), 1);
 		Check(selection == ((pool << 8) | 3));
 		DWORD seen{};
@@ -3206,7 +3206,7 @@ namespace
 			const DWORD minimized = folds.Resolve(i, selection, true, 2300, i + 7);
 			Check(folds.Resolve(i, selection, false, 4100, i + 108) == minimized);
 			Check(visibility.Resolve(i, selection, false, 9200, i + 512) == opened);
-			Check(visibility.Resolve(i, selection, true, 9210, i + 37) == Pick(selection, i + 37));
+			Check(visibility.Resolve(i, selection, true, 9210, i + 37) == Pick(selection, i + 37, opened));
 			Check(visibility.Resolve(i, config(1, 1), false, 9400, i) == 0);
 		}
 		Check(seen == pool);

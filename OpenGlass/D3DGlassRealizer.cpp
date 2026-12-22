@@ -2,6 +2,7 @@
 #include "resource.h"
 #include "Util.hpp"
 #include "D3DGlassRealizer.hpp"
+#include "PillGeometry.hpp"
 #include "Shared.hpp"
 #include "DxgiPrivates.hpp"
 #include "BlurSettings.hpp"
@@ -688,7 +689,8 @@ HRESULT CD3DGlassRealizer::Render(
 	{
 		// The convolution uses xyz; its spare w lanes keep the shader buffer layout stable.
 		cbPS.conv[0].w = params.explorer && Shared::g_explorerGlint ? 1.f : 0.f;
-		cbPS.fgRect = { geometryBounds.left, geometryBounds.top, geometryBounds.right, geometryBounds.bottom };
+		const auto opticalBounds = PillGeometry::OpticalBounds(params.pill, params.pillBounds, geometryBounds);
+		cbPS.fgRect = { opticalBounds.left, opticalBounds.top, opticalBounds.right, opticalBounds.bottom };
 		// Pass 2 samples the quarter-width buffer: u advances by 0.25 / quarterWidth per back-buffer pixel.
 		// A pill takes its own corner radius; by default more than any glass can hold, which the shader clamps to half the height.
 		// A window Windows draws with square corners (maximized, snapped) gets square glass.

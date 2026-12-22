@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "pillshare.h"
+#include "../Common/WindowButton.hpp"
 #include "../Common/PillWave.hpp"
 
 namespace TaskbarAnchor
@@ -362,5 +363,28 @@ namespace TaskbarAnchor
 		}
 
 		return { fallbackX, pillTop };
+	}
+
+	// Do not steer a cinematic effect to an arbitrary cursor or pill centre.
+	inline POINT Cinematic(HWND window, const RECT& frame)
+	{
+		POINT center{};
+		const HMONITOR monitor = MonitorFromRect(&frame, MONITOR_DEFAULTTONEAREST);
+		if (OpenGlass::WindowButton::Center(window, center) && MonitorFromPoint(center, MONITOR_DEFAULTTONULL) == monitor)
+		{
+			return center;
+		}
+		bool matched{};
+		POINT button = Find(window, frame, false, &matched);
+		if (matched)
+		{
+			RECT bar{};
+			if (auto tray = FindTrayForMonitor(monitor); tray && GetWindowRect(tray, &bar))
+			{
+				button.y = std::midpoint(bar.top, bar.bottom);
+			}
+			return button;
+		}
+		return { std::midpoint(frame.left, frame.right), std::midpoint(frame.top, frame.bottom) };
 	}
 }

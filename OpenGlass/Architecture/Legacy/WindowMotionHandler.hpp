@@ -35,7 +35,7 @@ namespace OpenGlass::WindowMotionHandler
 		D2D1_POINT_2F anchor{};	// the middle of the taskbar button (minimize and restore)
 		float t{};				// 0 to 1 through the droplet
 		int kind{};				// CTopLevelWindow3D::WindowAnimationType: 1 open, 3 minimize, 5 restore, 6 close
-		UINT style{};			// FluidGlassMotionStyle: stable IDs 0..14, resolved once per gesture
+		UINT style{};			// FluidGlassMotionStyle: stable IDs 0..16, resolved once per gesture
 	};
 
 	// GlassRenderer found the marker before or after the window. picture is the marker's whole rectangle in render target

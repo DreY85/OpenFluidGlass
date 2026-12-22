@@ -464,7 +464,7 @@ namespace
 		RECT bounds = job.frame;
 		const UINT dpi = IsWindow(job.window) ? GetDpiForWindow(job.window) : 96;
 		const int pad = MulDiv(36, dpi ? dpi : 96, 96);
-		if (job.kind == Kind::Open || job.kind == Kind::Close)
+		if (job.style < OpenGlass::MotionSettings::Portal && (job.kind == Kind::Open || job.kind == Kind::Close))
 		{
 			InflateRect(&bounds, pad, pad);
 		}
@@ -642,7 +642,8 @@ namespace
 		{
 			const GlassMotion::Rect rect{ static_cast<float>(job.frame.left - job.bounds.left), static_cast<float>(job.frame.top - job.bounds.top),
 				static_cast<float>(job.frame.right - job.frame.left), static_cast<float>(job.frame.bottom - job.frame.top) };
-			g_renderer.motion.Draw(g_renderer.context.Get(), job.target.Get(), width, height, job.texture.Get(), rect, {},
+			g_renderer.motion.Draw(g_renderer.context.Get(), job.target.Get(), width, height, job.texture.Get(), rect,
+				{ static_cast<float>(job.anchor.x - job.bounds.left), static_cast<float>(job.anchor.y - job.bounds.top) },
 				GlassMotion::OpenLayer(job.style), phase, job.picture->scale, job.backdropTexture.Get());
 		}
 		const HRESULT hr = job.chain->Present(0, 0);
@@ -655,6 +656,7 @@ namespace
 		RECT frame{};
 		if (!FrameOf(job.window, frame)) return false;
 		job.frame = frame;
+		if (job.style >= OpenGlass::MotionSettings::Portal) job.anchor = TaskbarAnchor::Cinematic(job.window, frame);
 		job.bounds = BoundsOf(job);
 		const UINT dpi = GetDpiForWindow(job.window);
 		const float scale = dpi ? dpi / 96.f : 1.f;
@@ -822,7 +824,7 @@ namespace
 				SetWindowDisplayAffinity(job.overlay, WDA_NONE);
 				job.playing = true;
 				job.began = now;
-				job.anchor = AnchorOf(job.window, job.frame);
+				job.anchor = job.style >= OpenGlass::MotionSettings::Portal ? TaskbarAnchor::Cinematic(job.window, job.frame) : AnchorOf(job.window, job.frame);
 				MotionCue::Send(MotionCue::Seam, job.anchor.x);
 				Log(L"motion: open %p after %d ms", job.window, static_cast<int>(waited));
 				return DrawOpen(job, 0.02f);
@@ -870,6 +872,7 @@ namespace
 						Log(L"motion: restore plays at %ldx%ld, picture %dx%d", width, height, picture.width, picture.height);
 					}
 					job.frame = frame;
+					if (job.style >= OpenGlass::MotionSettings::Portal) job.anchor = TaskbarAnchor::Cinematic(job.window, frame);
 					if (!Open(job)) { End(job, false); return true; }
 					job.playing = true;
 					job.began = now;
@@ -933,7 +936,8 @@ namespace
 				if (job->kind != Kind::Open)
 				{
 					const RECT& refFrame = !IsRectEmpty(&job->frame) ? job->frame : (job->picture ? job->picture->frame : RECT{});
-					if (!IsRectEmpty(&refFrame)) job->anchor = AnchorOf(job->window, refFrame);
+					if (!IsRectEmpty(&refFrame)) job->anchor = job->style >= OpenGlass::MotionSettings::Portal ?
+						TaskbarAnchor::Cinematic(job->window, refFrame) : AnchorOf(job->window, refFrame);
 				}
 				if (job->kind != Kind::Restore && job->kind != Kind::Open)
 				{

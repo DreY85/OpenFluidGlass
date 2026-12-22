@@ -212,7 +212,7 @@ namespace OpenGlass::WindowMotionHandler
 		HWND hwnd{};
 	};
 
-	void RecordAnchor(unsigned index, const uDWM::CTopLevelWindow3D* window, int kind, const AnchorGeometry& geometry) noexcept
+	void RecordAnchor(unsigned index, const uDWM::CTopLevelWindow3D* window, int kind, const AnchorGeometry& geometry, DWORD gestureStyle) noexcept
 	{
 		const float areaWidth = static_cast<float>(geometry.area.right - geometry.area.left);
 		const float areaHeight = static_cast<float>(geometry.area.bottom - geometry.area.top);
@@ -240,8 +240,7 @@ namespace OpenGlass::WindowMotionHandler
 		const auto restartTicks = static_cast<LONGLONG>(c_restartSeconds * static_cast<double>(QpcFrequency()));
 		const bool iconic = geometry.body.left <= c_iconicPosition && geometry.body.top <= c_iconicPosition;
 		DWORD openMs = CustomThemeAtlasLoader::WindowMotionDuration();
-		DWORD style = MotionSettings::ForGesture(CustomThemeAtlasLoader::WindowMotionSelection(), geometry.hwnd,
-			kind == c_minimizeAnimation || kind == c_restoreAnimation, kind == c_openAnimation || kind == c_minimizeAnimation);
+		DWORD style = gestureStyle;
 		LONGLONG startedAt{};
 		LONGLONG iconicCreated{};
 		for (const auto& other : g_anchors)
@@ -484,6 +483,32 @@ namespace OpenGlass::WindowMotionHandler
 			}
 		}
 
+		const DWORD gestureStyle = MotionSettings::ForGesture(CustomThemeAtlasLoader::WindowMotionSelection(), geometry.hwnd,
+			kind == c_minimizeAnimation || kind == c_restoreAnimation, kind == c_openAnimation || kind == c_minimizeAnimation);
+		if (gestureStyle >= MotionSettings::Portal && (kind == c_openAnimation || kind == c_closeAnimation))
+		{
+			// Open markers are in picture space, close markers are in screen space.
+			// Expand the copy only for a resolved button. Keep the image and body
+			// unchanged so all existing window UV and glass matching stays valid.
+			geometry.anchor = { std::midpoint(geometry.body.left, geometry.body.right),
+				std::midpoint(geometry.body.top, geometry.body.bottom) };
+			POINT button{};
+			if (windowData && WindowButton::Center(hwnd, button))
+			{
+				const RECT& screen = windowData->GetWindowRect();
+				if (MonitorFromRect(&screen, MONITOR_DEFAULTTONEAREST) == MonitorFromPoint(button, MONITOR_DEFAULTTONULL))
+				{
+					if (kind == c_openAnimation)
+					{
+						button.x -= screen.left + relative.left;
+						button.y -= screen.top + relative.top;
+					}
+					geometry.anchor = button;
+					geometry.area = UnionOf(geometry.area, Around(static_cast<float>(button.x), static_cast<float>(button.y), 68.f));
+				}
+			}
+		}
+
 		const unsigned index = g_nextIndex.fetch_add(1, std::memory_order_relaxed) & c_anchorIndexMask;
 		const bool outer = kind != c_openAnimation;
 		winrt::com_ptr<uDWM::CDrawGeometryInstruction> before{ nullptr };
@@ -499,7 +524,7 @@ namespace OpenGlass::WindowMotionHandler
 		RETURN_IF_FAILED(CreateMarker((index << 2) | c_markerAfter, geometry.area, after));
 
 		// Before the markers go into the list, so the renderer never meets a marker without its anchor.
-		RecordAnchor(index, window, kind, geometry);
+		RecordAnchor(index, window, kind, geometry, gestureStyle);
 
 		UINT added{};
 		HRESULT hr = window->AddInstruction(before.get());

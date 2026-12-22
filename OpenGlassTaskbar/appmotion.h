@@ -663,11 +663,11 @@ namespace AppMotion
 			return TaskbarAnchor::Find(window, frame, preferCursor);
 		}
 
-		static RECT BoundsOf(Kind kind, const RECT& frame, const POINT& anchor, float scale)
+		static RECT BoundsOf(Kind kind, const RECT& frame, const POINT& anchor, float scale, DWORD style)
 		{
 			RECT b = frame;
 			const int pad = static_cast<int>(std::lround(36.f * scale));
-			if (kind == Kind::Open || kind == Kind::Close)
+			if (style < OpenGlass::MotionSettings::Portal && (kind == Kind::Open || kind == Kind::Close))
 			{
 				InflateRect(&b, pad, pad);
 			}
@@ -1145,7 +1145,12 @@ namespace AppMotion
 			job->picture = pic;
 			job->frame = pic->frame;
 			job->anchor = anchor;
-			job->bounds = BoundsOf(kind, job->frame, job->anchor, pic->scale);
+			if (job->style >= OpenGlass::MotionSettings::Portal && IsWindow(window))
+			{
+				job->anchor = TaskbarAnchor::Cinematic(window, pic->frame);
+				pic->anchor = job->anchor;
+			}
+			job->bounds = BoundsOf(kind, job->frame, job->anchor, pic->scale, job->style);
 			if (!CreateOverlay(*job)) { ReleaseJob(*job); return; }
 			job->queued = job->began = Clock::now();
 			job->playing = true;
@@ -1187,8 +1192,9 @@ namespace AppMotion
 				const int lw = live.right - live.left, lh = live.bottom - live.top;
 				if (std::abs(lw - pic->width) <= 24 && std::abs(lh - pic->height) <= 24) frame = live;
 			}
-			const POINT anchor = AnchorOf(window, frame, true);
-			const RECT bounds = BoundsOf(Kind::Restore, frame, anchor, pic->scale);
+			const DWORD style = GlassMotion::ChooseStyle(window, Kind::Restore);
+			const POINT anchor = style >= OpenGlass::MotionSettings::Portal ? TaskbarAnchor::Cinematic(window, frame) : AnchorOf(window, frame, true);
+			const RECT bounds = BoundsOf(Kind::Restore, frame, anchor, pic->scale, style);
 			// Crop backdrop strictly to `frame` (never down over the taskbar thumbnail strip!), and only if freshly captured
 			// (< 450 ms) or held from the taskbar the user is still on.
 			const bool held = monitorBackdrop.held;
@@ -1198,7 +1204,7 @@ namespace AppMotion
 			auto job = std::make_unique<Job>();
 			job->kind = Kind::Restore;
 			job->window = window;
-			job->style = GlassMotion::ChooseStyle(window, job->kind);
+			job->style = style;
 			job->picture = pic;
 			job->backdrop = bg;	// may be null -> clean transparent droplet restore with zero stale ghost!
 			job->coverHeld = bg && held;
@@ -1226,8 +1232,9 @@ namespace AppMotion
 			if (!FrameOf(window, frame) || !IsReasonableSize(window, frame)) return;
 			const UINT dpi = GetDpiForWindow(window);
 			const float scale = (std::max)(0.5f, (dpi ? dpi : 96) / 96.f);
-			const POINT anchor = AnchorOf(window, frame, false);
-			const RECT bounds = BoundsOf(Kind::Open, frame, anchor, scale);
+			const DWORD style = GlassMotion::ChooseStyle(window, Kind::Open);
+			const POINT anchor = style >= OpenGlass::MotionSettings::Portal ? TaskbarAnchor::Cinematic(window, frame) : AnchorOf(window, frame, false);
+			const RECT bounds = BoundsOf(Kind::Open, frame, anchor, scale, style);
 			auto bg = CropBackdrop(bounds, scale, monitorBackdrop.held ? kHeldBackdropMs : 600, false);
 			InvalidateBackdrop();
 			if (!bg)	// no fresh clean pre-launch backdrop -> let Windows show normally with zero glitch
@@ -1239,7 +1246,7 @@ namespace AppMotion
 			auto job = std::make_unique<Job>();
 			job->kind = Kind::Open;
 			job->window = window;
-			job->style = GlassMotion::ChooseStyle(window, job->kind);
+			job->style = style;
 			job->backdrop = bg;
 			job->frame = frame;
 			job->anchor = anchor;
@@ -1775,7 +1782,7 @@ namespace AppMotion
 						SetWindowDisplayAffinity(job.overlay, WDA_NONE);
 						job.playing = true;
 						job.began = now;
-						job.anchor = AnchorOf(job.window, job.frame, false);
+						job.anchor = job.style >= OpenGlass::MotionSettings::Portal ? TaskbarAnchor::Cinematic(job.window, job.frame) : AnchorOf(job.window, job.frame, false);
 						pic->anchor = job.anchor;
 						pic->hasAnchor = true;
 						MotionCue::Send(MotionCue::Seam, job.anchor.x);

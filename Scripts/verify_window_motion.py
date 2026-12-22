@@ -218,7 +218,7 @@ int main(){
     }
     using G=GlassMotion::Layer;
     const G layers[]{G::Fold,G::PrismFold,G::CrackedFold,G::BirefringentFold,G::SoapFold,G::OrigamiFold,G::DiamondFold,
-        G::TidalFold,G::SilkFold,G::FrostFold,G::AmberFold,G::OpalFold,G::GyroFold,G::PearlFold,G::GoldFold};
+        G::TidalFold,G::SilkFold,G::FrostFold,G::AmberFold,G::OpalFold,G::GyroFold,G::PearlFold,G::GoldFold,G::PortalFold,G::IncursionFold};
     static_assert(std::size(layers)==StyleCount);
     Snapshot snap;
     const RECT rest{100,200,600,900}, other{101,200,601,900};
@@ -270,7 +270,7 @@ int main(){
         reverse.m_begin-=std::chrono::milliseconds(15);
         assert(reverse.Tick([](){assert(false);},false) && reverse.m_curPhase>reverse.m_fromPhase);
     }
-    printf("Start: 15 styles x 5 snapshot states and 15 reversals passed\n");
+    printf("Start: 17 styles x 5 snapshot states and 17 reversals passed\n");
     auto settings=[](DWORD random,DWORD mask){
         return Selection([=](PCWSTR name,DWORD fallback) -> DWORD {
             if(!wcscmp(name,L"FluidGlassMotionRandom")) return random;
@@ -321,7 +321,7 @@ int main(){
     assert(GlassMotion::ReadSelection()==12);
     GlassMotion::randomMode=1;
     GlassMotion::favorites=(1u<<8)|(1u<<11)|(1u<<14);
-    puts("Random: 256 Start cycles, all 15 styles, nested minimize/restore and close passed");
+    puts("Random: 256 Start cycles, all 17 styles, nested minimize/restore and close passed");
     Snapshot randomStart;
     randomStart.selected = GlassMotion::ReadSelection();
     std::set<G> used;

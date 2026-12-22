@@ -1,2 +1,3 @@
 // Raw RGBA8 texture with prefiltered levels for Frost Bloom and Opal Wings.
 4210 RCDATA "..\\Common\\MotionAtlas.rgba"
+4211 RCDATA "..\\Common\\CinematicMotion.bc1"

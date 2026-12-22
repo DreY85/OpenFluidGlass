@@ -2,6 +2,21 @@
 // phaseOff is 0 for the intact window and 1 at the destination, in both compositors.
 Texture2D motionAtlas : register(t2);
 
+#ifndef MOTION_NATIVE
+// The overlay already computes premultiplied coverage at the end of Render.
+float3 GlassLight(float3 base, float3 reflected) { return base + reflected; }
+#endif
+
+// Keep the overlay's original addition order. DWM needs the combined peak.
+float3 GlassLight(float3 base, float3 tint, float3 specular)
+{
+#ifdef MOTION_NATIVE
+	return GlassLight(base, tint + specular);
+#else
+	return base + tint + specular;
+#endif
+}
+
 namespace MotionLab
 {
 	static float2 p = 0, halfS = 1, dest = 0, extent = 1, screenCenter = 0;
@@ -76,7 +91,7 @@ namespace MotionLab
 		{
 			float rim = exp(-abs(d) * .29);
 			float a = opacity * saturate(.5 - d);
-			float3 col = Image(q, p, shift) + rim * (Scene(p - q * .38, 1.) * .58 + hue * .2);
+			float3 col = GlassLight(Image(q, p, shift), rim * (Scene(p - q * .38, 1.) * .58 + hue * .2));
 			col += bell((d + 1.) / .85) * (.27 + .22 * cos(q.y * .024 + q.x * .009));
 			coverage = max(coverage, a);
 			c = lerp(c, col, a);
@@ -113,7 +128,7 @@ namespace MotionLab
 		float dist = length(float2(y, cap))-R;
 		float lip = abs(length(float2((abs(q.x)-halfS.x)/.33, y))-R);
 		if (dist>100.)return col;
-		col+=mint*e*.23*exp(-abs(dist)*s*.073);
+		col = GlassLight(col, mint*e*.23*exp(-abs(dist)*s*.073));
 		if (dist>2./s)return col;
 		float h = clamp(y/R, -1., 1.), nz = sqrt(max(0., 1.-h*h)), angle = asin(h);
 		float w = saturate((halfS.x-abs(q.x))*.17+1.);
@@ -121,12 +136,12 @@ namespace MotionLab
 		float3 printed = Image(copy, p, 1.3*h);
 		float3 opt = Scene(p+float2(22.*sin(q.x*.008), -h*nz*240.), 1.8);
 		float3 tube = lerp(opt, printed, .52*w)*(.7+.4*nz);
-		tube+=mint*(.06+.45*pow(abs(h), 4.)+.36*bell((h+.59)*8.)+.22*bell((h-.8)*13.));
-		tube+=float3(.9, 1., 1.)*(.76*bell((h+.64)*32.)+.45*bell((h-.79)*42.)+.21*bell((h+.22)*7.));
-		tube+=float3(.6, .8, 1.)*bell((q.x/extent.x+.64-1.25*phaseOff+h*.06)*17.)*.52;
+		tube = GlassLight(tube, mint*(.06+.45*pow(abs(h), 4.)+.36*bell((h+.59)*8.)+.22*bell((h-.8)*13.)));
+		tube = GlassLight(tube, float3(.9, 1., 1.)*(.76*bell((h+.64)*32.)+.45*bell((h-.79)*42.)+.21*bell((h+.22)*7.)));
+		tube = GlassLight(tube, float3(.6, .8, 1.)*bell((q.x/extent.x+.64-1.25*phaseOff+h*.06)*17.)*.52);
 		float side = length(float2((abs(q.x)-halfS.x)/.33, y))/R;
 		if (side<1.)tube = lerp(tube, Scene(p*1.04, 2.)*.55+mint*(.14+.62*pow(.5+.5*cos(side*23.+angle-16.*phaseOff), 7.)), .86);
-		tube+=float3(.72, 1., .98)*(.75*bell(dist*s)+.8*bell(lip*s));
+		tube = GlassLight(tube, float3(.72, 1., .98)*(.75*bell(dist*s)+.8*bell(lip*s)));
 		coverage = max(coverage, saturate(.5-dist*s)*a);
 		return lerp(col, tube, saturate(.5-dist*s)*a);
 	}
@@ -155,13 +170,13 @@ namespace MotionLab
 			float3 tint = lerp(float3(.29, .64, 1.), float3(1., .31, .91), .5+.5*sin(phase));
 			float bead = (z-frac(phaseOff*1.43+.4*sin(phase)+1.))*span;
 			float lum = bell(bead/14.);
-			col+=tint*bend*(.14+.25*lum)*exp(-abs(dist)*.15);
+			col = GlassLight(col, tint*bend*(.14+.25*lum)*exp(-abs(dist)*.15));
 			if (dist<1.)
 			{
 				float2 q = float2(a*extent.x+dx*width*.5, (z-.5)*extent.y);
 				float3 c = Image(q, p+float2(dx*38.*e, 0.), dx*e);
-				c+=tint*bend*(.13+.54*pow(saturate(abs(dx)), 3.)+.39*bell((dx+.39)*6.)+.28*lum);
-				c+=float3(.9, .95, 1.)*lum*bend*(.45+bell(dx*2.));
+				c = GlassLight(c, tint*bend*(.13+.54*pow(saturate(abs(dx)), 3.)+.39*bell((dx+.39)*6.)+.28*lum));
+				c = GlassLight(c, float3(.9, .95, 1.)*lum*bend*(.45+bell(dx*2.)));
 				coverage = max(coverage, saturate(.8-dist)*(1.-smoothstep(.93, 1., phaseOff)));
 				col = lerp(col, c, saturate(.8-dist)*(1.-smoothstep(.93, 1., phaseOff)));
 			}
@@ -190,9 +205,9 @@ namespace MotionLab
 			float mask = 1.-smoothstep(.34, .84, phaseOff+.22*r-.23*dendrite-.10*halo);
 			float2 g = q+e*float2(sin(q.y*.16), cos(q.x*.13))*(3.+dendrite*14.)*bloom;
 			col = Pane(col, g, s, mask, e*dendrite, blue);
-			float3 c = Scene(p+q*float2(.13, -.29), 2.)+.18*blue;
+			float3 c = GlassLight(Scene(p+q*float2(.13, -.29), 2.), .18*blue);
 			col = lerp(col, c, .55*mask*bloom*saturate(-edge));
-			col+=bloom*saturate(1.-edge)*(.18*halo*blue+melt*dendrite*float3(.48, .78, 1.)+.19*blue*bell((rad-2.42*phaseOff)*9.))*smoothstep(0., .11, phaseOff)*(1.-smoothstep(.82, 1., phaseOff));
+			col = GlassLight(col, bloom*saturate(1.-edge)*(.18*halo*blue+melt*dendrite*float3(.48, .78, 1.)+.19*blue*bell((rad-2.42*phaseOff)*9.))*smoothstep(0., .11, phaseOff)*(1.-smoothstep(.82, 1., phaseOff)));
 		}
 		if (phaseOff>.18&&phaseOff<1.)
 		{
@@ -207,7 +222,7 @@ namespace MotionLab
 				float d = length(local)*cell;
 				float spread = length((p-mid)/(halfS+65.))/(1.-.94*k);
 				float envelope = smoothstep(.18, .7, phaseOff)*(1.-smoothstep(.76, 1., phaseOff))*(1.-smoothstep(.67, 1.15, spread));
-				col+=envelope*blue*(.3+f)*(.23*bell(d/5.)+1.6*bell(d/(.7+1.4*f))+.6*exp(-min(abs(local.x), abs(local.y))*370.-d*.15));
+				col = GlassLight(col, envelope*blue*(.3+f)*(.23*bell(d/5.)+1.6*bell(d/(.7+1.4*f))+.6*exp(-min(abs(local.x), abs(local.y))*370.-d*.15)));
 			}
 		}
 		return col;
@@ -239,7 +254,7 @@ namespace MotionLab
 			}
 			float pulse = bell((phaseOff*1.8+j*.56-1.18)*6.);
 			float gleam = pow(.5+.5*cos(atan2(q.y, q.x)*3.-phaseOff*12.+j*3.), 8.);
-			col+=alpha*b*(tint*((.33+pulse*.54)*exp(-abs(d)*.075)+.32*bell((d+8.)/2.))+float3(1., .85, .68)*(.93*bell(d/1.35)+gleam*exp(-abs(d)*.085)));
+			col = GlassLight(col, alpha*b*(tint*((.33+pulse*.54)*exp(-abs(d)*.075)+.32*bell((d+8.)/2.))+float3(1., .85, .68)*(.93*bell(d/1.35)+gleam*exp(-abs(d)*.085))));
 		}
 		return col;
 	}
@@ -289,18 +304,18 @@ namespace MotionLab
 			float2 mirrorPos = p+dir*152.+float2(40.*sin(angle*16.), -93.*beat);
 			float3 refraction = Scene(mirrorPos, 1.);
 			float3 img = Image(q+22.*dir+12.*sin(10.*st.yx+beat), mirrorPos, 1.3);
-			float3 pane = lerp(img, refraction, .33)+tint*(.16+.42*st.x+.08*cos(65.*angle+st.x*5.));
-			pane+=tint*.42*streak+.1*Spectrum(irid);
+			float3 pane = GlassLight(lerp(img, refraction, .33), tint*(.16+.42*st.x+.08*cos(65.*angle+st.x*5.)));
+			pane = GlassLight(pane, tint*.42*streak+.1*Spectrum(irid));
 			col = lerp(col, pane, a*(1.-smoothstep(.91, 1., phaseOff)));
 		}
-		col+=life*(film.g*(.19+.57*tint)*(.5+streak)+film.b*(.4+.68*tint)+.28*tint*bell(b.x/6.)*bell(b.y/87.));
+		col = GlassLight(col, life*(film.g*(.19+.57*tint)*(.5+streak)+film.b*(.4+.68*tint)+.28*tint*bell(b.x/6.)*bell(b.y/87.)));
 		float2 trail = (p-mid)/float2(1., .62);
 		float distanceToCore = length(trail);
 		float2 dust = trail-float2(0., phaseOff*230.);
 		float2 cell = floor(dust/35.);
 		float seed = Hash21(cell);
 		float2 pos = (frac(dust/35.)*35.)-float2(5.+24.*seed, 5.+24.*Hash21(cell.yx+53.));
-		col+=life*(.6*tint+.35)*Glint(pos, .6+1.6*seed)*smoothstep(.6, .95, seed)*bell((distanceToCore-304.*s)/118.)*(.54+.46*sin(seed*54.+phaseOff*28.));
+		col = GlassLight(col, life*(.6*tint+.35)*Glint(pos, .6+1.6*seed)*smoothstep(.6, .95, seed)*bell((distanceToCore-304.*s)/118.)*(.54+.46*sin(seed*54.+phaseOff*28.)));
 		return col;
 	}
 
@@ -339,7 +354,7 @@ namespace MotionLab
 			float2 orb = float2(cos(14.*phaseOff+id*2.1), sin(14.*phaseOff+id*2.1)*minor)*r;
 			float spark = Glint(local-orb, 5.+id);
 			float visible = z<0.?smoothstep(-2., 10., BoxDistance(q, halfS, 16.)*s):1.;
-			col+=fade*tint*visible*(.18*exp(-abs(edge)*.083)+.55*spot*exp(-abs(edge)*.049)+spark*1.8);
+			col = GlassLight(col, fade*tint*visible*(.18*exp(-abs(edge)*.083)+.55*spot*exp(-abs(edge)*.049)+spark*1.8));
 			if (edge<1.&&z>=depth&&visible>.01)
 			{
 				depth = z;
@@ -349,7 +364,7 @@ namespace MotionLab
 				float2 src = Rotate((d+offset*.68)/s, .69*e);
 				src.x/=f;
 				if (z>0.&&BoxDistance(src, halfS, 14.)<0.)through = Image(src, p+offset, 1.1*x);
-				nearRing = through*.8+tint*(.19+.48*abs(x)+spot*.59)+float3(.73, .97, 1.)*(.74*bell((x+.48)*7.)+.6*bell((x-.86)*12.)+spark);
+				nearRing = GlassLight(through*.8, tint*(.19+.48*abs(x)+spot*.59), float3(.73, .97, 1.)*(.74*bell((x+.48)*7.)+.6*bell((x-.86)*12.)+spark));
 				opacity = fade*saturate(.55-edge)*visible;
 			}
 		}
@@ -362,12 +377,12 @@ namespace MotionLab
 		float nd = length(n);
 		if (nd<1.)
 		{
-			float3 shell = Scene(p-n*145., 1.)+.2*float3(.11, .77, 1.);
-			shell+=float3(.3, 1., .98)*(.73*pow(nd, 6.)+bell(length(n+float2(.34, .61))*8.));
+			float3 shell = GlassLight(Scene(p-n*145., 1.), .2*float3(.11, .77, 1.));
+			shell = GlassLight(shell, float3(.3, 1., .98)*(.73*pow(nd, 6.)+bell(length(n+float2(.34, .61))*8.)));
 			col = lerp(col, shell, .52*shine);
 		}
-		col+=shine*float3(.15, .83, 1.)*.39*exp(-abs(h-core)*.23);
-		col+=fade*float3(.37, 1., .86)*(.32*exp(-h/52.)+.65*Glint(d, 12.)+.29*bell((h-.245*radius)/3.2));
+		col = GlassLight(col, shine*float3(.15, .83, 1.)*.39*exp(-abs(h-core)*.23));
+		col = GlassLight(col, fade*float3(.37, 1., .86)*(.32*exp(-h/52.)+.65*Glint(d, 12.)+.29*bell((h-.245*radius)/3.2)));
 		return col;
 	}
 
@@ -399,10 +414,10 @@ namespace MotionLab
 			if (max(abs(v.x), abs(v.y))>max(tile.x, tile.y)*.55+30.)continue;
 			float dist = lerp(BoxDistance(v, tile*.5, 1.5), length(v)-r, form);
 			float2 sparkPos = v-r*float2(cos(seed*5.+phaseOff*4.), sin(seed*5.+phaseOff*4.))*.94;
-			col+=life*form*float3(1., .76, .86)*Glint(sparkPos, 2.4)*pow(.5+.5*cos(phaseOff*26.+h*31.), 6.);
+			col = GlassLight(col, life*form*float3(1., .76, .86)*Glint(sparkPos, 2.4)*pow(.5+.5*cos(phaseOff*26.+h*31.), 6.));
 			float z = h+.1*pulse;
 			float3 tint = lerp(float3(1., .35, .61), float3(.51, .8, 1.), seed);
-			col+=tint*form*life*.17*exp(-abs(dist)*.13)*saturate(r/11.);
+			col = GlassLight(col, tint*form*life*.17*exp(-abs(dist)*.13)*saturate(r/11.));
 			if (dist<1.&&z>depth)
 			{
 				float2 n = v/r;
@@ -416,9 +431,17 @@ namespace MotionLab
 				float spec = bell(length((n-float2(-.33, -.54))*float2(7., 12.)))+.7*bell(length(n-float2(-.17, -.63))*24.);
 				float edgeLight = bell((length(n-float2(-.11, -.14))-.99)*25.)*saturate(n.y+.35);
 				float3 hue = Spectrum(.36*n.y+.6*seed+.24*n.x+.34*phaseOff);
+#ifdef MOTION_NATIVE
+				// These two reflections can be the same bright desktop. Match the
+				// overlay's .55 reflection weight at high brightness only.
+				float3 reflection = env*.43+sky*.25;
+				float exposure = dot(reflection, float3(.2126, .7152, .0722))/.68;
+				float3 orb = img*.48+reflection*(1.-.45*smoothstep(.22, .82, exposure))+.08*tint;
+#else
 				float3 orb = img*.48+env*.43+sky*.25+.08*tint;
-				orb+=tint*(.08+.5*rim)+hue*(.06+.55*rim+.37*edgeLight);
-				orb+=float3(.96, .96, 1.)*(1.5*spec+.21*bell((n.y+.6)*7.)*saturate(.7-n.x)+.64*edgeLight+.66*bell((sqrt(rr)-.96)*42.));
+#endif
+				orb = GlassLight(orb, tint*(.08+.5*rim)+hue*(.06+.55*rim+.37*edgeLight));
+				orb = GlassLight(orb, float3(.96, .96, 1.)*(1.5*spec+.21*bell((n.y+.6)*7.)*saturate(.7-n.x)+.64*edgeLight+.66*bell((sqrt(rr)-.96)*42.)));
 				pearl = lerp(img, orb, form);
 				depth = z;
 				alpha = saturate(.6-dist)*life*saturate(r/2.);
@@ -434,7 +457,7 @@ namespace MotionLab
 		float bead = length((frac(bubbles/45.)*45.)-9.-float2(22.*rand, 24.*Hash21(c.yx-2.7)));
 		float region = length(u/halfS);
 		float mist = e*(1.-smoothstep(.91, 1.4, region))*smoothstep(.42, .82, rand);
-		col+=mist*float3(1., .53, .81)*(.55*bell((bead-(rand-.34)*11.)/1.1)+.26*bell(bead/8.));
+		col = GlassLight(col, mist*float3(1., .53, .81)*(.55*bell((bead-(rand-.34)*11.)/1.1)+.26*bell(bead/8.)));
 		return BeginMorph(col, float3(.7, .82, 1.), .115);
 	}
 
@@ -470,11 +493,11 @@ namespace MotionLab
 			float3 refl = Image(float2(x*halfS.x+11.*ripple, halfS.y-reflectY), p+float2(11., -2.*water.y), .5);
 			coverage = max(coverage, m*.69);
 			col = lerp(col, refl+.12*honey, m*.69);
-			col+=m*(honey*(.29+.42*ripple*ripple)+whiteGold*.79*pow(.5+.5*ripple, 14.));
+			col = GlassLight(col, m*(honey*(.29+.42*ripple*ripple)+whiteGold*.79*pow(.5+.5*ripple, 14.)));
 			[loop] for (int i = 0;i<3;i++)
 			{
 				float z = frac(phaseOff*2.65+float(i)/3.);
-				col+=life*whiteGold*(1.-z)*bell((rad-width*1.37*z)/4.);
+				col = GlassLight(col, life*whiteGold*(1.-z)*bell((rad-width*1.37*z)/4.));
 			}
 		}
 		if (dist<2.&&height>.5)
@@ -485,15 +508,17 @@ namespace MotionLab
 			float spec = bell((v-.52)*6.)+.36*bell((v+.7)*4.);
 			float crest = bell((y-top-9.)/5.);
 			float baseLight = bell((y+24.)/16.);
-			float3 molten = orig*.55+env*.4+honey*(.21+.135*v)+whiteGold*(.63*spec+.29*bell((y-top)/17.)+.72*crest+.24*baseLight);
-			molten+=honey*.65*bell((v+.3)*10.)*life;
+			float3 molten = GlassLight(orig*.55+env*.4, honey*(.21+.135*v), whiteGold*(.63*spec+.29*bell((y-top)/17.)+.72*crest+.24*baseLight));
+			molten = GlassLight(molten, honey*.65*bell((v+.3)*10.)*life);
 			coverage = max(coverage, saturate(.75-dist)*(1.-smoothstep(.72, .86, phaseOff)));
 			col = lerp(col, lerp(orig, molten, melt), saturate(.75-dist)*(1.-smoothstep(.72, .86, phaseOff)));
 		}
-		col+=life*(honey*(.52*exp(-abs(dist)*.059)+.5*exp(-abs(y)/20.)*saturate(1.-abs(x)))+whiteGold*(.76*bell(dist/2.)+.5*light*saturate((1.-abs(a))*24.)));
-		col+=life*whiteGold*.55*Glint(float2(water.x-.45*width*cos(phaseOff*9.), y), 10.);
+		col = GlassLight(col, life*(honey*(.52*exp(-abs(dist)*.059)+.5*exp(-abs(y)/20.)*saturate(1.-abs(x)))+whiteGold*(.76*bell(dist/2.)+.5*light*saturate((1.-abs(a))*24.))));
+		col = GlassLight(col, life*whiteGold*.55*Glint(float2(water.x-.45*width*cos(phaseOff*9.), y), 10.));
 		return BeginMorph(col, whiteGold, .105);
 	}
+
+#include "CinematicMotion.hlsli"
 
 	float4 Render(uint id, float2 pixel, float4 bounds, float2 target, float phase, bool opaque)
 	{
@@ -519,12 +544,14 @@ namespace MotionLab
 		else if (id == 12) col = GyroGlass();
 		else if (id == 13) col = PearlDrift();
 		else if (id == 14) col = MoltenGold();
+		else if (id == 15) col = SparkPortal();
+		else if (id == 16) col = Incursion();
 		float3 tint = id == 7 || id == 12 ? float3(.23, 1., .86) :
 			id == 9 ? float3(.43, .83, 1.) : id == 13 ? float3(1., .46, .63) :
 			id == 10 || id == 14 ? float3(1., .57, .17) : float3(.76, .44, 1.);
 		float2 delta = p - dest;
-		col += tint * bell((phaseOff - .90) / .068) * smoothstep(0., .06, 1. - phaseOff) *
-			(.8 * exp(-length(delta * float2(.52, 1.)) * .038) + .54 * bell(delta.y / 1.7) * bell(delta.x / 76.));
+		if (id < 15) col = GlassLight(col, tint * bell((phaseOff - .90) / .068) * smoothstep(0., .06, 1. - phaseOff) *
+			(.8 * exp(-length(delta * float2(.52, 1.)) * .038) + .54 * bell(delta.y / 1.7) * bell(delta.x / 76.)));
 		float endFade = smoothstep(.96, 1., phaseOff);
 		if (opaque) return float4(lerp(col, back, endFade), 1.);
 		// The DirectComposition surface expects premultiplied color, including glints.

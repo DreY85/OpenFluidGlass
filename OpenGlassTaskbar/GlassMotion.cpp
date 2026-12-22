@@ -38,6 +38,8 @@ namespace GlassMotion
 		if (FAILED(hr)) return hr;
 		hr = OpenGlass::MotionAtlas::Create(device, &next.m_motionAtlas);
 		if (FAILED(hr)) return hr;
+		hr = OpenGlass::MotionAtlas::Create(device, &next.m_cinematicAtlas, true);
+		if (FAILED(hr)) return hr;
 		std::array<uint16_t, IndexCount> indices{};
 		size_t index = 0;
 		for (const auto mesh : { Fold, Seam, Dock })
@@ -100,7 +102,7 @@ namespace GlassMotion
 		if (!m_commands || !immediate || !target || !texture) return E_POINTER;
 		if (!width || !height || !(rect.width > 0) || !(rect.height > 0) || !(dpiScale > 0) ||
 			!std::isfinite(rect.x + rect.y + rect.width + rect.height + anchor.x + anchor.y + phase + dpiScale) ||
-			static_cast<UINT>(layer) > static_cast<UINT>(Layer::GoldOpen)) return E_INVALIDARG;
+			static_cast<UINT>(layer) > static_cast<UINT>(Layer::IncursionOpen)) return E_INVALIDARG;
 		const bool isOpenStyle = IsOpenLayer(layer);
 		const bool isFoldOrClose = layer == Layer::Fold || layer == Layer::Seam || (layer >= Layer::PrismFold && !isOpenStyle);
 		if ((layer == Layer::LensOverBackdrop || isOpenStyle) && !backdrop) return E_POINTER;
@@ -130,7 +132,8 @@ namespace GlassMotion
 		c->PSSetShader(m_ps.Get(), nullptr, 0);
 		c->VSSetConstantBuffers(0, 1, m_parameters.GetAddressOf());
 		c->PSSetConstantBuffers(0, 1, m_parameters.GetAddressOf());
-		ID3D11ShaderResourceView* srvs[3] = { texture, backdrop, m_motionAtlas.Get() };
+		ID3D11ShaderResourceView* srvs[3] = { texture, backdrop,
+			layer >= Layer::PortalFold ? m_cinematicAtlas.Get() : m_motionAtlas.Get() };
 		c->PSSetShaderResources(0, 3, srvs);
 		c->PSSetSamplers(0, 1, m_sampler.GetAddressOf());
 		if (mesh.columns == 1)

@@ -11,6 +11,7 @@ namespace OpenGlass
 		D2D1_COLOR_F fallback;
 		float blurBalance;
 		D2D1_VECTOR_4F explorerClearPane{};
+		D2D1_RECT_F pillBounds{};	// Full pill before occlusion, in the same world coordinates as the visible geometry.
 		D2D1_VECTOR_4F pillWave{};	// Fluid Glass: active liquid wave on a taskbar pill { kind, phase, anchorLocalX, topPad }
 		bool pill{ false };	// Fluid Glass: cut to a fully rounded outline (Direct3D only)
 		bool square{ false };	// Fluid Glass: Windows draws the window with square corners, so the glass has none (Direct3D only)

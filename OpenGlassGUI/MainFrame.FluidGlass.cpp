@@ -260,7 +260,8 @@ namespace OpenGlass
 			L"Liquid Glass Droplet", L"Chromatic Prism Sweep", L"Cracked Glass Shatter",
 			L"Birefringent RGB Split", L"Iridescent Film Unzip", L"Crystal Origami", L"Diamond Cut",
 			L"Tidal Curl", L"Silk Current", L"Frost Bloom", L"Amber Echo",
-			L"Opal Wings", L"Gyro Glass", L"Pearl Drift", L"Molten Gold"
+			L"Opal Wings", L"Gyro Glass", L"Pearl Drift", L"Molten Gold",
+			L"Eldritch Spark Portal", L"Multiverse Incursion"
 		};
 		static constexpr PCWSTR descriptions[]{
 			L"A glass droplet sinks into the taskbar.", L"A prism bends light into spectral highlights.",
@@ -270,7 +271,9 @@ namespace OpenGlass
 			L"Optical fibers carry the image along separate curves.", L"Six branches of frost grow across the glass.",
 			L"Six amber reflections recede in depth.", L"Opalescent butterfly wings change color as they beat.",
 			L"Three glass rings turn on different axes.", L"Floating pearls magnify parts of the window.",
-			L"Softened glass flows into a pool of golden ripples."
+			L"Softened glass flows into a pool of golden ripples.",
+			L"A rotating ring of sparks reveals a blue planet and spreads into the edges of the window.",
+			L"Two inverted cities meet in an eclipse. Twin panes merge into the window, linked to its taskbar button by lightning."
 		};
 		static constexpr DWORD offsets[]{ 0, 7, 11, MotionSettings::StyleCount };
 		static_assert(std::size(names) == MotionSettings::StyleCount && std::size(names) == std::size(descriptions));
@@ -288,9 +291,9 @@ namespace OpenGlass
 		motionStyleRow->Add(motionStyle, 0, wxALIGN_CENTER_VERTICAL);
 		generalGroup->Add(motionStyleRow, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
 		auto* poolRow = new wxBoxSizer(wxHORIZONTAL);
-		auto* favorites = new wxButton(panel, wxID_ANY, L"Favorites (15)...");
+		auto* favorites = new wxButton(panel, wxID_ANY, L"Favorites (17)...");
 		auto* randomMotion = new wxCheckBox(panel, wxID_ANY, L"Random Motion");
-		randomMotion->SetToolTip(L"Pick from favorites on open or minimize. Close and restore use the matching style. An empty list shuffles all 15 styles. Choose at least two favorites for variety.");
+		randomMotion->SetToolTip(L"Pick from favorites on open or minimize. Close and restore use the matching style. An empty list shuffles all 17 styles. Choose at least two favorites for variety.");
 		poolRow->Add(favorites, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
 		poolRow->Add(randomMotion, 0, wxALIGN_CENTER_VERTICAL);
 		generalGroup->Add(poolRow, 0, wxLEFT | wxRIGHT | wxBOTTOM, 4);
@@ -898,7 +901,7 @@ namespace OpenGlass
 					selected.Add(static_cast<int>(i));
 				}
 			}
-			wxMultiChoiceDialog picker(this, L"Choose styles for Random Motion. Choose two or more for variety, or clear all to shuffle all 15.", L"Favorite animations", choices);
+			wxMultiChoiceDialog picker(this, L"Choose styles for Random Motion. Choose two or more for variety, or clear all to shuffle all 17.", L"Favorite animations", choices);
 			picker.SetSelections(selected);
 			if (picker.ShowModal() == wxID_OK)
 			{
@@ -911,7 +914,7 @@ namespace OpenGlass
 					}
 				}
 				saveMotion(L"FluidGlassMotionFavorites", mask, std::popcount(mask) == 1 ? L"Only one favorite. Add another for variety." :
-					mask ? L"Favorites updated." : L"Random Motion will shuffle all 15 styles.");
+					mask ? L"Favorites updated." : L"Random Motion will shuffle all 17 styles.");
 			}
 		});
 		randomMotion->Bind(wxEVT_CHECKBOX, [randomMotion, saveMotion](wxCommandEvent&)
@@ -920,7 +923,7 @@ namespace OpenGlass
 			const DWORD pool = ReadFluidGlassDword(L"FluidGlassMotionFavorites", 0) & MotionSettings::AllStyles;
 			saveMotion(L"FluidGlassMotionRandom", on ? 1 : 0, !on ? L"Random Motion off." :
 				std::popcount(pool) == 1 ? L"Only one favorite. Add another for variety." :
-				pool ? L"Random Motion uses your favorites." : L"Random Motion uses all 15 styles.");
+				pool ? L"Random Motion uses your favorites." : L"Random Motion uses all 17 styles.");
 		});
 
 		glint->Bind(wxEVT_CHECKBOX, [glint](wxCommandEvent&)
