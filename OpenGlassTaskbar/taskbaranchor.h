@@ -35,7 +35,7 @@ namespace TaskbarAnchor
 
 	inline std::wstring StripRunningSuffix(const std::wstring& name)
 	{
-		// Windows 11 taskbar names look like "File Explorer - 1 running window" or "ChatGPT - 2 running windows"
+		// Windows 11 taskbar names look like "File Explorer - 1 running window" or "Notepad - 2 running windows"
 		const size_t pos = name.rfind(L" - ");
 		if (pos != std::wstring::npos && name.find(L"running", pos) != std::wstring::npos)
 			return name.substr(0, pos);
@@ -187,7 +187,7 @@ namespace TaskbarAnchor
 	}
 
 	// The process decides first: File Explorer, or the window's exe in the button's AppID or name. A window title can
-	// name another app ("Open Fluid Glass Review" in Antigravity is not Open Fluid Glass), so the title only chooses
+	// name another app ("Open Fluid Glass notes" in a text editor is not Open Fluid Glass), so the title only chooses
 	// between buttons of the same process (a Chrome web app next to Chrome), or finds the button when no AppID names
 	// the process.
 	inline int ScoreButton(const ButtonInfo& b, const std::wstring& titleL, const std::wstring& exeFullL,
