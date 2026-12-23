@@ -178,6 +178,7 @@ struct Snapshot {
     static constexpr float kOpenDurationMs=360.f;
     float m_scale{}, m_fromPhase{}, m_curPhase{}, m_durationMs{}, m_anchorX{};
     static constexpr float kCloseDurationMs=340.f;
+    /* CLOSE_TIMES */
     RECT m_rest{}, m_bounds{};
     bool EnsureDevice(HINSTANCE){return failStep!=1;}
     void Stop(){m_mode=Mode::Idle;visible=false;m_frosted=false;}
@@ -196,6 +197,7 @@ struct Snapshot {
     bool DrawPhase(float,bool isFlat){flat=isFlat;return failStep!=5;}
     void ResetDevice(){Stop();}
     bool ShowOverlay(){visible=failStep!=6; return visible;}
+    void HideOverlay(){visible=false;}
     template <typename Fn>
     /* BEGIN_CLOSE */
     /* BEGIN_OPEN */
@@ -429,12 +431,22 @@ int main(){
             assert(m.Tick(noReveal,false,true,true) && m.m_curPhase>0 && m.visible);
         } else {
             if(scenario==4) m.failStep=6;
-            if(scenario==3) clockMs+=100;
+            if(scenario==3){
+                // No reply at all: nothing shows while Start's own icons may still be on screen.
+                clockMs+=100;
+                assert(m.Tick(noReveal,false,false,true) && !m.visible && m.m_waitForHide);
+                clockMs+=60;
+            }
             bool ok=m.Tick(noReveal,scenario==1 || scenario==4,scenario==2,scenario==1);
             if(scenario==4) assert(!ok && !m.visible && m.m_mode==Snapshot::Mode::Idle);
             else {
                 assert(ok && m.visible && m.m_frosted && !m.flat && m.m_layer==layers[style]);
-                assert(m.m_curPhase>0 && m.m_curPhase<1);
+                // The fold starts from the full shape and still ends within 340 ms of the dismissal.
+                assert(m.m_curPhase==0 && !m.m_waitForHide);
+                clockMs+=90;
+                assert(m.Tick(noReveal,false) && m.m_curPhase>0 && m.m_curPhase<1);
+                clockMs+=340;
+                assert(!m.Tick(noReveal,false) && !m.visible);
             }
         }
         assert(!m.captures && m.uploads==1 && m.m_keptPixels[0]==42);
@@ -450,6 +462,7 @@ int main(){
         m.m_keptAt=clockMs;
         m.m_keptRect=rest;
         const int began=clockMs;
+        int shownAt=0;
         assert(m.BeginClose(nullptr,rest,225,1.f,1.f,[&](){tap.SyncCloseCommit(123);}));
         for(int frame=1;frame<=18;++frame){
             const int ms=frame*1000/30;
@@ -458,14 +471,21 @@ int main(){
             tap.SyncCloseCommit(123);
             const bool parked=ms>=200;
             const bool sliding=ms>=33 && delay>32;
-            m.Tick([](){assert(false);},tap.share.closeAck==123,parked,sliding);
-            assert(m.visible==(ms<340));
+            const bool committed=tap.share.closeAck==123;
+            const bool was=m.visible;
+            m.Tick([](){assert(false);},committed,parked,sliding);
+            if(!was && m.visible) shownAt=ms;
+            // Start's own icons are gone once it replied, once it parked, or after its whole slide. Never show before.
+            if(!shownAt) assert(!committed && !parked && ms<160);
+            const float left=(std::max)(180.f,340.f-shownAt);
+            assert(m.visible==(shownAt && ms-shownAt<left));
             if(m.visible){
                 assert(m.m_layer==layers[style] && m.uploads==1 && !m.captures);
-                assert(m.m_frosted==sliding);
-                if(ms>=66) assert(!m.flat && std::abs(m.m_curPhase-ms/340.f)<0.001f);
+                assert(m.m_frosted==(shownAt>24));
+                if(ms>shownAt) assert(!m.flat && std::abs(m.m_curPhase-(ms-shownAt)/left)<0.001f);
             }
         }
+        assert(shownAt==(delay<=133 ? (std::max)(33,(delay*30+999)/1000*1000/30) : 166));
         assert(!m.visible && m.m_mode==Snapshot::Mode::Idle);
         tap.EndCloseCommit();
         assert(tap.shown);
@@ -481,12 +501,15 @@ int main(){
             late.m_keptPixels={42};
         }
         assert(late.BeginClose(nullptr,rest,225,1.f,1.f,[](){},true));
-        assert(late.Tick([](){assert(false);},false,false,true));
+        assert(late.Tick([](){assert(false);},false,false,true) && !late.visible);
+        clockMs+=60;
+        assert(late.Tick([](){assert(false);},false,true,true));
         assert(late.visible && !late.captures && late.m_frosted==cached && late.intros==!cached);
+        assert(late.m_curPhase==0);
         clockMs+=100;
         assert(late.Tick([](){assert(false);},true,true,true) && late.m_curPhase>0 && !late.flat);
         assert(late.m_layer==layers[style]);
-        clockMs+=240;
+        clockMs+=180;
         assert(!late.Tick([](){assert(false);},true,true,true) && !late.visible);
     }
     puts("Start: all 30 already sliding cases with or without a still passed");
@@ -497,18 +520,23 @@ int main(){
         held.m_keptPixels={42};
         held.selected=style;
         assert(held.BeginClose(nullptr,rest,225,1.f,1.f,[](){},false,true));
+        // The picture goes up under the still menu at once, and away again if the release comes before the reply.
+        assert(held.Tick([](){assert(false);},false,false,false,true));
+        assert(held.visible && held.flat);
         clockMs+=180;
         assert(held.Tick([](){assert(false);},false,false,false,true));
-        assert(!held.visible && held.m_curPhase==0);
+        assert(held.visible && held.m_curPhase==0);
         const int release=clockMs;
+        int shownAt=-1;
         for(int frame=0;frame<=fps/2;++frame){
             const int ms=frame*1000/fps;
             clockMs=release+ms;
             held.Tick([](){assert(false);},ms>=100,ms>=180,true,false);
-            assert(held.visible==(ms<340));
+            if(shownAt<0 && held.visible) shownAt=ms;
+            assert(held.visible==(ms>=100 && ms<340));
             if(held.visible){
                 assert(held.m_layer==layers[style] && held.m_frosted);
-                assert(std::abs(held.m_curPhase-ms/340.f)<.001f);
+                assert(std::abs(held.m_curPhase-(ms-shownAt)/(340.f-shownAt))<.001f);
             }
         }
         assert(!held.captures && held.uploads==1);
@@ -590,6 +618,7 @@ def main():
         "PRESS": section("OpenGlassTaskbar/startglass.h", "struct StartPress", "inline bool OverStartButton"),
         "FROST": section(LENS, "static constexpr UINT FrostSize", "bool UseFrostedSurface()"),
         "TICK": section(LENS, "bool Tick(", "private:"),
+        "CLOSE_TIMES": section(LENS, "inline constexpr float kShortCloseMs", "inline constexpr float kOverlayPadLogical").replace("inline constexpr", "static constexpr"),
         "KEPT": section(LENS, "bool HasKept", "bool ReadyForClose"),
         "BEGIN_CLOSE": section(LENS, "bool BeginClose(", "// Advances Open or Close"),
         "INVALIDATE": section(LENS, "void InvalidateSnapshot", "// Hides the reusable overlay"),

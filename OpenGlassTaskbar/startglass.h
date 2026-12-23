@@ -691,9 +691,13 @@ namespace StartGlass
 			// the glass went away and came back. A Start that was up and has parked again has handed over to Search.
 			// Some systems skip the parked frame. Check before updating startWasUp.
 			const bool firstOnScreen = startShown && start.onScreen && !startWasUp && !shown;
+			const bool wasUp = startWasUp;
+			const ULONGLONG lastKept = keptAt;
 			if (!startShown) { startWasUp = false; keptThisOpen = false; reachedRestThisOpen = false; keptAt = 0; }
 			else if (start.onScreen && !start.unparked) startWasUp = true;
 			else if (startWasUp && search.visible) startShown = false;
+			// Search draws its results over Start a moment before Start gives way, so a picture taken just then may hold them.
+			if (wasUp && !startShown && search.visible && lastKept && tick - lastKept < 1000) lensController.InvalidateSnapshot();
 			const bool open = startShown ? start.onScreen : search.visible;
 			// Focus moves between Start and Search, and through no window at all, on the way. Once another window has it,
 			// the flyout is closing, and the glass goes, or for Start slides away with it (see below).
@@ -768,7 +772,9 @@ namespace StartGlass
 				{
 					if (shown && !hideStartMenu) reachedRestThisOpen = true;
 					lensController.Prewarm(instance, rest, scale);
-					if (shown && !hideStartMenu && now && (now == start.window || (now == search.window && !search.visible)) && (!keptThisOpen ? (ms - seenAt > 120) : (tick - keptAt >= 500)))
+					// Search holds the foreground and stays uncloaked behind Start for as long as Start is open. Leaving
+					// that case out meant no picture was ever kept, and every close had to start with the menu in view.
+					if (shown && !hideStartMenu && now && (now == start.window || now == search.window) && (!keptThisOpen ? (ms - seenAt > 120) : (tick - keptAt >= 500)))
 					{
 						if (lensController.CaptureKeep(rest, scale))
 						{

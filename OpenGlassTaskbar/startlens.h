@@ -24,6 +24,10 @@ namespace StartLens
 	inline constexpr wchar_t kOverlayClass[] = L"FluidGlassStartLens";
 	inline constexpr float kOpenDurationMs = 360.f;
 	inline constexpr float kCloseDurationMs = 340.f;
+	inline constexpr float kShortCloseMs = 180.f;	// the least a fold that had to wait for the menu still gets
+	inline constexpr float kStillMenuMs = 24.f;	// after a dismissal the menu has not visibly moved for this long
+	// Windows slides its menu out within 140 ms of the dismissal (measured on a recording). Past this it is gone even if Start never replied.
+	inline constexpr float kNativeGoneMs = 160.f;
 	inline constexpr float kOverlayPadLogical = 56.f;	// transparent margin on L/R/Top for shards, RGB planes & diamond corners
 
 	inline LRESULT CALLBACK OverlayProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -349,8 +353,8 @@ namespace StartLens
 				return true;
 			}
 
-			// The shell can start sliding before XAML reports the hide. That changes
-			// the texture we may safely show, never whether the style plays.
+			// The shell can start sliding before XAML reports the hide. That changes when
+			// the fold may start and the texture we may safely show, never whether the style plays.
 			if (m_waitForHide)
 			{
 				m_slideStarted |= moved || departed;
@@ -359,36 +363,47 @@ namespace StartLens
 					m_preparing = false;
 					m_begin = Clock::now();
 				}
-				const auto elapsed = Clock::now() - m_begin;
 				if (hold)
 				{
-					// A mouse-down alone is not a dismissal. Only cover a hidden,
-					// stationary menu and never advance the clock on a held press.
-					if (!m_previewVisible && committed && !m_slideStarted)
+					// A mouse-down alone is not a dismissal, so the menu stands still. Its picture goes up right under it
+					// before it hides: the reply takes two or three frames, and the icons would blink out for as long.
+					if (!m_previewVisible && !m_slideStarted)
 					{
 						if (!ShowOverlay()) { Stop(); return false; }
 						m_previewVisible = true;
 					}
 					return true;
 				}
+				if (m_previewVisible && !committed && !departed)
+				{
+					// Dismissed before the reply: the menu is about to slide, so its picture goes from under it.
+					HideOverlay();
+					m_previewVisible = false;
+				}
 				if (!m_previewVisible)
 				{
-					if (!committed && !m_slideStarted && elapsed < std::chrono::milliseconds(24)) return true;
-					if (elapsed >= std::chrono::milliseconds(static_cast<int>(m_durationMs)))
+					// Start draws above this overlay. Nothing may show here while its own icons can still be seen:
+					// they slid across the fold as a second menu. The glass stays where it is meanwhile.
+					const float waited = std::chrono::duration<float, std::milli>(Clock::now() - m_begin).count();
+					if (waited >= m_durationMs)
 					{
 						Stop();
 						return false;
 					}
-					if (m_slideStarted || !committed)
+					if (!committed && !departed && waited < kNativeGoneMs) return true;
+					if (m_slideStarted || waited > kStillMenuMs)
 					{
-						// No second set of glyphs under the moving native menu.
+						// The icons were already on their way, so they do not come back sharp.
 						// Once chosen, keep this surface for the entire fold.
 						if (!m_glassOnly && !UseFrostedSurface())
 						{
 							Stop();
 							return false;
 						}
-						m_curPhase = std::chrono::duration<float, std::milli>(elapsed).count() / m_durationMs;
+						// Fold from the glass as it stands, in the time that is left, so its shape never jumps.
+						m_durationMs = (std::max)(kShortCloseMs, m_durationMs - waited);
+						m_begin = Clock::now();
+						m_curPhase = m_fromPhase;
 						if (!DrawPhase(m_curPhase, false)) { Stop(); return false; }
 					}
 					if (!ShowOverlay()) { Stop(); return false; }
@@ -692,7 +707,9 @@ namespace StartLens
 			if (memory)
 			{
 				const HGDIOBJ old = SelectObject(memory, bitmap);
-				ok = old && old != HGDI_ERROR && BitBlt(memory, 0, 0, width, height, screenDc, rect.left, rect.top, SRCCOPY | CAPTUREBLT) != FALSE;
+				// Taken twice a second while Start rests open, so without CAPTUREBLT, which can make the pointer blink. The
+				// screen DC holds the composed picture either way (compared pixel by pixel, layered windows included).
+				ok = old && old != HGDI_ERROR && BitBlt(memory, 0, 0, width, height, screenDc, rect.left, rect.top, SRCCOPY) != FALSE;
 				ok = ok && GdiFlush();
 				if (old && old != HGDI_ERROR) SelectObject(memory, old);
 				DeleteDC(memory);
@@ -746,6 +763,11 @@ namespace StartLens
 				return false;
 			}
 			return true;
+		}
+
+		void HideOverlay()
+		{
+			if (m_overlay && IsWindow(m_overlay)) ShowWindow(m_overlay, SW_HIDE);
 		}
 
 		bool DrawPhase(float phase, bool flat)

@@ -44,6 +44,11 @@ Classic Glass holds the first seven styles, Fluid Collection the next four and S
 - Green of the glass, a new slider under Color, sets how green Realistic glass turns at the edge and on the steep bezel. At 0 it keeps the grazing-angle reflection and the slow swells without the green. Cracked glass stays green.
 - The glass releases its large textures after 30 seconds without drawing, so an idle desktop holds less video memory.
 
+### Taskbar and Start
+
+- The taskbar icons no longer turn blurry for a moment when Start or a window opens or closes from the taskbar.
+- Start closes as one menu. Its icons no longer slide over the closing animation.
+
 ### Settings app
 
 - The Fluid Glass tab has the two animation switches, the collection and style lists with a description of every style, a Favorites list and Random Motion.

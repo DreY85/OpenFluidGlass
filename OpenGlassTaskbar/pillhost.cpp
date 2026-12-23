@@ -34,6 +34,8 @@ namespace
 	constexpr DWORD AccentFlagShell = 0x40000000;	// OpenGlass: light or dark by the Windows mode, like the taskbar
 	constexpr UINT_PTR FollowTimer = 1;
 	constexpr UINT_PTR GlideTimer = 2;	// a faster tick while a pill glides
+	constexpr UINT_PTR OrderTimer = 3;	// a quick look at the order while the taskbar is in use (see WatchOrder)
+	constexpr ULONGLONG OrderWatch = 600;	// ms
 
 	// In taskbar units (pixels at 100% scale); see pillshare.h.
 	struct Settings
@@ -147,7 +149,7 @@ namespace
 		ULONG64 threadAt{}, follow{}, part[6]{}, mark{};
 		int follows{}, timer{}, glide{}, changed{}, other{};
 		// Why a pill was placed again: it was hidden, it was elsewhere, or another window sat between it and the one it goes under.
-		int placeMinimized{}, placeHidden{}, placeMoved{}, placeOrder{};
+		int placeMinimized{}, placeHidden{}, placeMoved{}, placeBand{}, placeOrder{};
 		// Pills another program minimized or maximized: put back at once by PillProc, or refused by PillHook.
 		int putBackMinimized{}, putBackMaximized{}, refused{};
 		HWND putBackForeground{};
@@ -198,7 +200,7 @@ namespace
 		for (int index = 0; index < 8 && s.otherCounts[index] && length > 0; ++index)
 			length += swprintf_s(line + length, std::size(line) - length, L" %04X:%d", s.otherIds[index], s.otherCounts[index]);
 		Log(line);
-		if (s.placeMinimized || s.placeHidden || s.placeMoved || s.placeOrder)
+		if (s.placeMinimized || s.placeHidden || s.placeMoved || s.placeBand || s.placeOrder)
 		{
 			wchar_t name[64]{}, title[64]{};
 			DWORD pid{};
@@ -208,8 +210,8 @@ namespace
 				GetWindowTextW(s.between, title, 64);
 				GetWindowThreadProcessId(s.between, &pid);
 			}
-			swprintf_s(line, L"pills placed again: minimized or maximized %d, hidden %d, moved %d, out of order %d; last in between, above pill %u: %p class \"%s\" title \"%s\" pid %lu topmost %d",
-				s.placeMinimized, s.placeHidden, s.placeMoved, s.placeOrder, s.betweenPill, s.between, name, title, pid,
+			swprintf_s(line, L"pills placed again: minimized or maximized %d, hidden %d, moved %d, topmost changed %d, out of order %d; last in between, above pill %u: %p class \"%s\" title \"%s\" pid %lu topmost %d",
+				s.placeMinimized, s.placeHidden, s.placeMoved, s.placeBand, s.placeOrder, s.betweenPill, s.between, name, title, pid,
 				s.between ? (GetWindowLongW(s.between, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 : -1);
 			Log(line);
 		}
@@ -667,6 +669,9 @@ namespace
 	// again held for no tick, 213 SetWindowPos calls in 10 s at 15 times the host's usual cost. A pill whose order
 	// did not hold waits a second before the next try.
 	ULONGLONG g_orderRetryAt[PillCount]{};
+	ULONGLONG g_orderStuckUntil{};	// Windows would not put a pill under the taskbar: no further tries until then
+	ULONGLONG g_orderWatchUntil{};
+	HWND g_tray{};	// the taskbar Follow last went by
 	RECT g_lastBar{};
 	double g_lastStep{};	// s, from Seconds; 0 before the first placement
 	bool g_entranceDone{};
@@ -838,6 +843,40 @@ namespace
 		return above;
 	}
 
+	bool IsTopmost(HWND window) { return (GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
+
+	// Whether the expected window is anywhere above this one.
+	bool IsUnder(HWND window, HWND expected)
+	{
+		HWND above = GetWindow(window, GW_HWNDPREV);
+		for (int step = 0; above && above != expected && step < 256; ++step) above = GetWindow(above, GW_HWNDPREV);
+		return above == expected;
+	}
+
+	// The taskbar leaves the topmost windows for a moment as something opens or closes from it, and a pill that stays
+	// behind is then above it: the icons showed through the glass, blurred, until the next tick. This look costs next to
+	// nothing, so it runs every few ms while the pointer is over the taskbar, where such a click comes from, and for
+	// OrderWatch after each change of foreground, which covers the keyboard. Otherwise the timer is off.
+	bool OrderBroken()
+	{
+		if (!g_tray || !IsWindowVisible(g_tray)) return false;
+		const bool topmost = IsTopmost(g_tray);
+		HWND above = g_tray;
+		for (const HWND pill : g_pills)
+		{
+			if (!pill || !IsWindowVisible(pill)) continue;
+			if (IsTopmost(pill) != topmost || !IsUnder(pill, above)) return true;
+			above = pill;
+		}
+		return false;
+	}
+
+	void WatchOrder()
+	{
+		if (!g_orderWatchUntil) SetTimer(g_host, OrderTimer, USER_TIMER_MINIMUM, nullptr);
+		g_orderWatchUntil = GetTickCount64() + OrderWatch;
+	}
+
 	// The ripple on the apps pill's top edge when a window folds into its button, a seam closes, or Start opens or closes.
 	DockMotion::Rim g_motionRim;
 	bool g_hasWaveHeadroom{};
@@ -864,7 +903,7 @@ namespace
 		// and looked up again twice a second in case another taskbar window came first.
 		static HWND trayFound{};
 		if (g_ticks % 15 == 1 || !IsWindow(trayFound)) trayFound = FindWindowW(L"Shell_TrayWnd", nullptr);
-		const HWND tray = trayFound;
+		const HWND tray = g_tray = trayFound;
 		DWORD pid{};
 		if (tray) GetWindowThreadProcessId(tray, &pid);
 		else pid = StartingShell();
@@ -904,10 +943,12 @@ namespace
 			KeepCentered(groups[0], tall ? bar.bottom - bar.top : bar.right - bar.left, tall, dpi / 96.0);
 			TaskbarLayout::Layout(groups, bar.right - bar.left, bar.bottom - bar.top, dpi / 96.0, g_settings, pills);
 		}
-		const bool topmost = tray && (GetWindowLongW(tray, GWL_EXSTYLE) & WS_EX_TOPMOST);
+		const bool topmost = tray && IsTopmost(tray);
 		// A pill that shows again, or a taskbar moved to another side or screen, jumps straight to its place.
 		const bool barMoved = !EqualRect(&bar, &g_lastBar);
 		g_lastBar = bar;
+		POINT cursor{};
+		if (visible && GetCursorPos(&cursor) && PtInRect(&bar, cursor)) WatchOrder();
 		const bool vertical = bar.bottom - bar.top > bar.right - bar.left;
 		MONITORINFO barMonitor{ sizeof(barMonitor) };
 		const bool bottomBar = visible && !vertical && GetMonitorInfoW(MonitorFromRect(&bar, MONITOR_DEFAULTTONEAREST), &barMonitor)
@@ -941,8 +982,9 @@ namespace
 				if (IsWindowVisible(pill)) ShowWindow(pill, SW_HIDE);
 				continue;
 			}
-			if (((GetWindowLongW(pill, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != topmost)
-				SetWindowPos(pill, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+			// Either way this puts the pill in front of the taskbar, so it must go back under it below, whatever else holds.
+			const bool rebanded = IsTopmost(pill) != topmost;
+			if (rebanded) SetWindowPos(pill, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 			const RECT target{ bar.left + r.left, bar.top + r.top, bar.left + r.right, bar.top + r.bottom };
 			// For the log: where the apps pill is headed while the entrance plays, to tell a taskbar that slides in
 			// at sign-in from a layout that is still settling.
@@ -1035,11 +1077,15 @@ namespace
 			if (minimized) ShowWindow(pill, SW_SHOWNOACTIVATE);
 			RECT current{};
 			GetWindowRect(pill, &current);
-			const bool hidden = !IsWindowVisible(pill), moved = minimized || !EqualRect(&current, &want);
-			const HWND between = hidden || moved || GetTickCount64() < g_orderRetryAt[index] ? above : ShownAbove(pill, want, above);
+			const bool hidden = !IsWindowVisible(pill), moved = minimized || rebanded || !EqualRect(&current, &want);
+			// The pause between tries is for windows that keep slipping in between. A pill in front of the taskbar does not wait.
+			const ULONGLONG tick = GetTickCount64();
+			const bool resting = tick < g_orderStuckUntil || (tick < g_orderRetryAt[index] && IsUnder(pill, above));
+			const HWND between = hidden || moved || resting ? above : ShownAbove(pill, want, above);
 #ifdef FLUIDGLASS_LOGS
 			if (minimized) ++g_wakeStats.placeMinimized;
 			else if (hidden) ++g_wakeStats.placeHidden;
+			else if (rebanded) ++g_wakeStats.placeBand;
 			else if (moved) ++g_wakeStats.placeMoved;
 			else if (between != above)
 			{
@@ -1051,7 +1097,11 @@ namespace
 			if (hidden || moved || between != above)
 			{
 				SetWindowPos(pill, above, want.left, want.top, want.right - want.left, want.bottom - want.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-				if (between != above && ShownAbove(pill, want, above) != above) g_orderRetryAt[index] = GetTickCount64() + 1000;
+				if (between != above)
+				{
+					if (!IsUnder(pill, above)) g_orderStuckUntil = tick + 1000;
+					else if (ShownAbove(pill, want, above) != above) g_orderRetryAt[index] = tick + 1000;
+				}
 			}
 			above = pill;
 			placed = true;
@@ -1114,6 +1164,17 @@ namespace
 			if (wParam == DockMotion::Timer)
 			{
 				g_motionRim.Frame(window);
+				return 0;
+			}
+			if (wParam == OrderTimer)
+			{
+				const ULONGLONG tick = GetTickCount64();
+				if (tick >= g_orderWatchUntil)
+				{
+					KillTimer(window, OrderTimer);
+					g_orderWatchUntil = 0;
+				}
+				else if (tick >= g_orderStuckUntil && OrderBroken()) Follow();
 				return 0;
 			}
 			Follow();
@@ -1276,6 +1337,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int)
 	// The taskbar can move (auto-hide), so it is followed often; the TAP's message covers layout changes.
 	SetTimer(g_host, FollowTimer, 33, nullptr);
 	Follow();
+	// Posted, not called: the event can arrive while Follow is under way.
+	SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, [](HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD)
+	{
+		WatchOrder();
+		PostMessageW(g_host, WM_TIMER, OrderTimer, 0);
+	}, 0, 0, WINEVENT_OUTOFCONTEXT);
 	// Glass under the Start menu and Search; it ends with the process.
 	std::thread(StartGlass::Run, instance).detach();
 	// System-wide Liquid Glass Droplet animations for all non-Explorer application windows.
