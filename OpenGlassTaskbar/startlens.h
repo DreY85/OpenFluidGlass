@@ -323,6 +323,14 @@ namespace StartLens
 			m_previewVisible = false;
 			m_preparing = preparing;
 			m_slideStarted = sliding;
+			// At a press the menu stands still, and Start is asked to hide it only once its picture is on screen under it.
+			// Asked first, Start was sometimes the quicker one, and the icons blinked out for up to 67 ms.
+			if (preparing && !sliding)
+			{
+				if (!ShowOverlay()) return false;
+				m_previewVisible = true;
+				WaitShown();
+			}
 			m_begin = Clock::now();
 			m_mode = Mode::Closing;
 			onCaptured();
@@ -395,13 +403,7 @@ namespace StartLens
 				}
 				if (hold)
 				{
-					// A mouse-down alone is not a dismissal, so the menu stands still. Its picture goes up right under it
-					// before it hides: the reply takes two or three frames, and the icons would blink out for as long.
-					if (!m_previewVisible && !m_slideStarted)
-					{
-						if (!ShowOverlay()) { Stop(); return false; }
-						m_previewVisible = true;
-					}
+					// A mouse-down alone is not a dismissal. The menu stands still, with its picture under it since BeginClose.
 					return true;
 				}
 				if (m_previewVisible && !committed && !departed)
@@ -804,6 +806,23 @@ namespace StartLens
 				return false;
 			}
 			return true;
+		}
+
+		// Returns once the frame just presented can be seen: the GPU has drawn it, and DWM has taken in the window and
+		// composed again. A window shown for the first time may otherwise come up a few frames after it was asked for.
+		void WaitShown()
+		{
+			const D3D11_QUERY_DESC desc{ D3D11_QUERY_EVENT };
+			ComPtr<ID3D11Query> drawn;
+			if (SUCCEEDED(m_device->CreateQuery(&desc, &drawn)))
+			{
+				m_context->End(drawn.Get());
+				m_context->Flush();
+				const auto from = Clock::now();
+				while (m_context->GetData(drawn.Get(), nullptr, 0, 0) == S_FALSE && Clock::now() - from < std::chrono::milliseconds(50)) Sleep(1);
+			}
+			m_composition->WaitForCommitCompletion();
+			DwmFlush();
 		}
 
 		void HideOverlay()

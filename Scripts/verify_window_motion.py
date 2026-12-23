@@ -198,6 +198,8 @@ struct Snapshot {
     bool DrawPhase(float,bool isFlat){flat=isFlat;return failStep!=5;}
     void ResetDevice(){Stop();}
     bool ShowOverlay(){visible=failStep!=6; return visible;}
+    void WaitShown(){assert(visible); ++waits;}
+    int waits{};
     void HideOverlay(){visible=false;}
     template <typename Fn>
     /* BEGIN_CLOSE */
@@ -413,10 +415,12 @@ int main(){
         m.m_keptAt=clockMs;
         m.m_keptRect=rest;
         assert(m.BeginClose(nullptr,rest,225,1.f,1.f,[](){},false,scenario==0));
-        assert(!m.visible && !m.captures && m.uploads==1);
+        // At a press the picture is up before Start is asked to hide. Otherwise nothing shows before Start is out of the way.
+        const bool pressed=scenario==0;
+        assert(m.visible==pressed && m.waits==int(pressed) && !m.captures && m.uploads==1);
         auto noReveal=[](){assert(false);};
         clockMs+=16;
-        assert(m.Tick(noReveal,false) && !m.visible);
+        assert(m.Tick(noReveal,false,false,false,pressed) && m.visible==pressed);
         if(scenario==0){
             assert(press.Update(clockMs,true,true,true,false));
             assert(m.Tick(noReveal,true,false,false,press.holding));
@@ -520,8 +524,11 @@ int main(){
         held.m_keptRect=rest;
         held.m_keptPixels={42};
         held.selected=style;
-        assert(held.BeginClose(nullptr,rest,225,1.f,1.f,[](){},false,true));
-        // The picture goes up under the still menu at once, and away again if the release comes before the reply.
+        // The picture goes up under the still menu before Start is asked to hide, and away again if the release comes
+        // before the reply.
+        int asked=0;
+        assert(held.BeginClose(nullptr,rest,225,1.f,1.f,[&](){assert(held.visible && held.flat && held.waits==1); ++asked;},false,true));
+        assert(asked==1);
         assert(held.Tick([](){assert(false);},false,false,false,true));
         assert(held.visible && held.flat);
         clockMs+=180;

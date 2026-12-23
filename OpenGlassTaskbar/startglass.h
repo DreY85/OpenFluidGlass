@@ -596,6 +596,7 @@ namespace StartGlass
 		bool keptThisOpen{};
 		bool reachedRestThisOpen{};
 		ULONGLONG keptAt{}, shotAt{};	// when the picture in hand was taken, and when the last one was asked for
+		ULONGLONG busyAt{};	// since when input has come without a pause, 0 in a pause
 		StartLens::Controller lensController;
 		HWND snapshotOwner{};
 		bool out{};	// uncloaked, on screen or parked below it
@@ -784,8 +785,14 @@ namespace StartGlass
 					// The menu changes with what the user does in it, and its fades end within 300 ms. The rest, a new
 					// wallpaper for one, can wait 5 s, as each copy has DWM draw the whole screen once more.
 					LASTINPUTINFO input{ sizeof(input) };
-					const bool touched = !GetLastInputInfo(&input) || static_cast<LONG>(input.dwTime + 300 - static_cast<DWORD>(shotAt)) >= 0;
-					if (resting && (!shotAt ? ms - seenAt > 120 : tick - shotAt >= (touched ? 500u : 5000u)) && lensController.BeginShot(rest, scale))
+					const bool known = GetLastInputInfo(&input) != FALSE;
+					const bool touched = !known || static_cast<LONG>(input.dwTime + 300 - static_cast<DWORD>(shotAt)) >= 0;
+					// The click or key that closes Start is input too, and a copy begun just then would get in the way of the
+					// animation. So a copy waits for a pause, or for input that has gone on longer than one click.
+					if (!known || static_cast<LONG>(static_cast<DWORD>(tick) - input.dwTime) >= 150) busyAt = 0;
+					else if (!busyAt) busyAt = tick;
+					const bool calm = !busyAt || (tick - busyAt >= 400 && tick - shotAt >= 1000);
+					if (resting && (!shotAt ? ms - seenAt > 120 : calm && tick - shotAt >= (touched ? 500u : 5000u)) && lensController.BeginShot(rest, scale))
 						shotAt = tick;
 				}
 			}
