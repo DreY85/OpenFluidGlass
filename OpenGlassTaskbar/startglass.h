@@ -20,6 +20,9 @@ namespace StartGlass
 	// Filmed, the glass that started 35 ms after Start lost the foreground ran 5 to 20 ms behind its close. Ahead of the
 	// menu the glass leaves it bare, and behind it the glass only shows a little more of itself, so it errs late.
 	constexpr double CloseDelay = 24;
+	// Search sets off later than Start: at most 66 and 100 ms after the close in the two that were logged. This is only
+	// where the glass starts from, until the TAP sees the outline move.
+	constexpr double SearchCloseDelay = 75;
 	constexpr ULONGLONG UnparkedWait = 100;	// how long, in ms, an uncloaked Start may still park the menu it laid out
 
 	// While the glass moves with a flyout, the cloak watcher asks every 4 ms.
@@ -313,7 +316,8 @@ namespace StartGlass
 	constexpr UINT GlassReturn = WM_APP + 3;	// posted by the glass to itself after another program minimized or maximized it
 	HWND g_glassWindow{};	// the glass thread's own copy, for the hook
 	HHOOK g_glassHook{};
-	bool g_snapshotDirty{};
+	bool g_snapshotDirty{};	// Start's pictures no longer fit the screen or the theme
+	bool g_snapshotAged{};	// only what shows through the glass may have changed
 	bool g_glassReturned{};	// put back after a minimize, so Run places it again even where it already was
 
 	LRESULT CALLBACK GlassProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -323,9 +327,11 @@ namespace StartGlass
 		case WM_DISPLAYCHANGE:
 		case WM_DPICHANGED:
 		case WM_THEMECHANGED:
+			g_snapshotDirty = true;
+			break;
 		case WM_SETTINGCHANGE:
 		case WM_DWMCOLORIZATIONCOLORCHANGED:
-			g_snapshotDirty = true;
+			g_snapshotAged = true;
 			break;
 		case WM_PAINT:
 		{
@@ -663,6 +669,12 @@ namespace StartGlass
 			const bool flyoutFocused = !now || now == start.window || now == search.window;
 			// A fresh Start lays its menu out on screen before it parks it below, and at sign-in nothing holds the
 			// foreground, so the glass showed there, empty. It waits until Start or Search has really had the foreground.
+			if (g_snapshotAged)
+			{
+				g_snapshotAged = false;
+				lensController.AgeSnapshot();
+				keptThisOpen = false;
+			}
 			if (start.pid != startPid || start.window != snapshotOwner || g_snapshotDirty)
 			{
 				lensController.InvalidateSnapshot();
@@ -699,7 +711,7 @@ namespace StartGlass
 			else if (start.onScreen && !start.unparked) startWasUp = true;
 			else if (startWasUp && search.visible) startShown = false;
 			// Search draws its results over Start a moment before Start gives way, so a picture taken just then may hold them.
-			if (wasUp && !startShown && search.visible && lastKept && tick - lastKept < 1000) lensController.InvalidateSnapshot();
+			if (wasUp && !startShown && search.visible && lastKept && tick - lastKept < 1000) lensController.DropRecent();
 			const bool open = startShown ? start.onScreen : search.visible;
 			// Focus moves between Start and Search, and through no window at all, on the way. Once another window has it,
 			// the flyout is closing, and the glass goes, or for Start slides away with it (see below).
@@ -778,7 +790,7 @@ namespace StartGlass
 					// Search holds the foreground and stays uncloaked behind Start for as long as Start is open. Leaving
 					// that case out meant no picture was ever kept, and every close had to start with the menu in view.
 					resting = shown && !hideStartMenu && now && (now == start.window || now == search.window);
-					if (resting && lensController.TakeShot())
+					if (resting && lensController.TakeShot(!keptThisOpen))
 					{
 						keptThisOpen = true;
 						keptAt = shotAt;
@@ -1095,7 +1107,7 @@ namespace StartGlass
 					}
 					if (!IsRectEmpty(&below) && sameSize(last, below) && last.top < below.top)
 					{
-						slideAt = nativeCloseAt + CloseDelay;
+						slideAt = nativeCloseAt + (startShown ? CloseDelay : SearchCloseDelay);
 						slideFrom = last;
 						slideTo = below;
 						slideSeen = slideFrom.top;
@@ -1109,8 +1121,20 @@ namespace StartGlass
 					const double grows = std::exp(CloseLength / CloseEase) - 1;
 					if (leaving.onScreen && leaving.rect.top != slideSeen && leaving.rect.top > slideFrom.top && sameSize(leaving.rect, slideFrom))
 					{
+						const double at = ms - CloseEase * std::log(1 + (leaving.rect.top - slideFrom.top) / travel * grows);
+						// Search's TAP falls further behind the longer the slide lasts. Each late word set the glass back, until it
+						// was 345 px behind the outline. A word can only come late, so after the first one the earliest counts.
+						slideAt = slideOfStart || slideSeen == slideFrom.top ? at : (std::min)(slideAt, at);
 						slideSeen = leaving.rect.top;
-						slideAt = ms - CloseEase * std::log(1 + (slideSeen - slideFrom.top) / travel * grows);
+#ifdef FLUIDGLASS_LOGS
+						if (!slideOfStart)
+						{
+							wchar_t line[160];
+							swprintf_s(line, L"search slide: %.0f ms after the close seen %ld px down, glass %ld px, set off %.0f ms after the close",
+								ms - nativeCloseAt, slideSeen - slideFrom.top, last.top - slideFrom.top, slideAt - nativeCloseAt);
+							Log(line);
+						}
+#endif
 					}
 					const double progress = (std::exp((ms + frame - slideAt) / CloseEase) - 1) / grows;
 					if ((now == leaving.window && !closing) || leaving.cloaked || !leaving.onScreen || progress >= 1) slideAt = 0;

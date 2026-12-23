@@ -37,14 +37,21 @@ float3 GlassLight(float3 base, float3 reflected)
 // What is left of the way back, 1 to 0, for an opening or a restore. The window slows down and lies still for the last
 // 8%, and only there DWM's frame takes over. While the window still moved, that frame showed as a second window behind it.
 static const float restFor = 0.08;
-float ComeToRest(float left)
+float EaseFromRest(float way, float still, float slows)
 {
-	const float slows = 0.34, span = slows - restFor;
-	if (left >= slows) return left;
-	float u = saturate((left - restFor) / span);
+	const float span = slows - still;
+	if (way >= slows) return way;
+	float u = saturate((way - still) / span);
 	return u * u * (3.0 * slows - span + u * (span - 2.0 * slows));
 }
+float ComeToRest(float left) { return EaseFromRest(left, restFor, 0.34); }
 float RestMeet() { return smoothstep(1.0 - restFor, 1.0, t); }
+
+// The same at the start of a minimize or a close: the window lies still for the first 5%, while DWM's frame hands over to
+// it, then gathers speed. From 25% on it is where it would have been without the wait.
+static const float leaveFor = 0.05;
+float LeaveRest(float gone) { return EaseFromRest(gone, leaveFor, 0.25); }
+float LeaveMeet() { return 1.0 - smoothstep(0.0, leaveFor, t); }
 
 // Both copies hold the area at their top left. Reads stay inside it.
 float4 CopyAt(Texture2D source, float2 p)
@@ -215,7 +222,7 @@ float4 DropletOpen(float2 px)
 // it backwards, out of the button. The first moments of a minimize and the end of a restore meet DWM's own frame.
 float4 DropletFold(float2 px)
 {
-	float ft = kind == 5 ? ComeToRest(1.0 - t) : t;
+	float ft = kind == 5 ? ComeToRest(1.0 - t) : LeaveRest(t);
 	float2 c0 = windowRect.xy + 0.5 * windowRect.zw;
 	float2 hs0 = 0.5 * windowRect.zw;
 
@@ -239,7 +246,7 @@ float4 DropletFold(float2 px)
 	float4 dropC = RenderGlassDroplet(px, c, hs, expN, pMorph, rimEnv, alphaMult, 1.0, diveVel, false);
 
 	float3 finalRgb = saturate(BackdropAt(px) * (1.0 - dropC.a) + dropC.rgb);
-	float meet = kind == 5 ? RestMeet() : 1.0 - smoothstep(0.0, 0.06, t);
+	float meet = kind == 5 ? RestMeet() : LeaveMeet();
 	if (meet > 0.0)
 	{
 		finalRgb = lerp(finalRgb, FrameAt(px), meet);
@@ -253,7 +260,8 @@ float4 DropletSeam(float2 px)
 	float2 c0 = windowRect.xy + 0.5 * windowRect.zw;
 	float2 hs0 = 0.5 * windowRect.zw;
 
-	float pCond = smoothstep(0.0, 0.58, t);
+	float left = LeaveRest(t);
+	float pCond = smoothstep(0.0, 0.58, left);
 	float pPop  = smoothstep(0.56, 0.76, t);
 	float pRing = smoothstep(0.56, 1.00, t);
 
@@ -264,7 +272,7 @@ float4 DropletSeam(float2 px)
 	float expN = 2.0 + 20.0 * pow(max(1.0 - pCond, 0.0), 2.3);
 
 	float alphaDrop = 1.0 - smoothstep(0.62, 0.76, t);
-	float rimEnv = pow(max(sin(pi * min(t / 0.76, 1.0)), 0.0), 0.75);
+	float rimEnv = pow(max(sin(pi * min(left / 0.76, 1.0)), 0.0), 0.75);
 	float specBoost = 1.0 + 0.65 * bell((t - 0.58) / 0.10);
 
 	float4 outC = float4(0, 0, 0, 0);
@@ -290,7 +298,7 @@ float4 DropletSeam(float2 px)
 	}
 
 	float3 finalRgb = saturate(BackdropAt(px) * (1.0 - outC.a) + outC.rgb);
-	float meet = 1.0 - smoothstep(0.0, 0.06, t);
+	float meet = LeaveMeet();
 	if (meet > 0.0)
 	{
 		finalRgb = lerp(finalRgb, FrameAt(px), meet);
@@ -433,9 +441,9 @@ float4 PrismOpen(float2 px)
 // Prism Close (kind == 6): diagonal chromatic prism sweep from X button -> bottom-left + optical bokeh dissolution.
 float4 PrismSeam(float2 px)
 {
-	float4 prismC = RenderPrismSweepBody(px, t);
+	float4 prismC = RenderPrismSweepBody(px, LeaveRest(t));
 	float3 finalRgb = saturate(BackdropAt(px) * (1.0 - prismC.a) + prismC.rgb);
-	float meet = 1.0 - smoothstep(0.0, 0.06, t);
+	float meet = LeaveMeet();
 	if (meet > 0.0) finalRgb = lerp(finalRgb, FrameAt(px), meet);
 	return float4(finalRgb, 1.0);
 }
@@ -445,7 +453,7 @@ float4 PrismSeam(float2 px)
 // with a sweeping prismatic wavefront, Snell RGB dispersion, tri-band spectral edges and tip bokeh melt.
 float4 PrismFold(float2 px)
 {
-	float ft = kind == 5 ? ComeToRest(1.0 - t) : t;
+	float ft = kind == 5 ? ComeToRest(1.0 - t) : LeaveRest(t);
 	float2 c0 = windowRect.xy + 0.5 * windowRect.zw;
 
 	float pBot = smoothstep(0.0, 0.72, ft);
@@ -531,7 +539,7 @@ float4 PrismFold(float2 px)
 	}
 
 	float3 finalRgb = saturate(bgCol * (1.0 - outC.a) + outC.rgb);
-	float meet = kind == 5 ? RestMeet() : 1.0 - smoothstep(0.0, 0.06, t);
+	float meet = kind == 5 ? RestMeet() : LeaveMeet();
 	if (meet > 0.0) finalRgb = lerp(finalRgb, FrameAt(px), meet);
 	return float4(finalRgb, 1.0);
 }
@@ -813,7 +821,7 @@ float4 CrackedOpen(float2 px)
 // Cracked Minimize (kind == 3) & Restore (kind == 5): staggered crystalline cascade streaming into/out of the taskbar button!
 float4 CrackedFold(float2 px)
 {
-	float ft = kind == 5 ? ComeToRest(1.0 - t) : t;
+	float ft = kind == 5 ? ComeToRest(1.0 - t) : LeaveRest(t);
 	float2 winSize = max(windowRect.zw, float2(1.0, 1.0));
 	float baseCellR = 0.86 * length(winSize / float2(5.0, 4.0));
 
@@ -880,7 +888,7 @@ float4 CrackedFold(float2 px)
 	}
 
 	float3 finalRgb = hit ? saturate(lerp(bgCol, accum.rgb, accum.a)) : bgCol;
-	float meet = kind == 5 ? RestMeet() : 1.0 - smoothstep(0.0, 0.06, t);
+	float meet = kind == 5 ? RestMeet() : LeaveMeet();
 	if (meet > 0.0) finalRgb = lerp(finalRgb, FrameAt(px), meet);
 	return float4(finalRgb, 1.0);
 }
@@ -941,7 +949,7 @@ float4 RenderBirefringent(float2 px)
 	bool isOpen = (kind == 1);
 	bool isFold = (kind == 3 || kind == 5);
 	float tUse = isOpen ? smoothstep(0.0, 0.84, t) : t;
-	float ft = kind == 5 ? ComeToRest(1.0 - tUse) : isOpen ? (1.0 - tUse) : tUse;
+	float ft = kind == 5 ? ComeToRest(1.0 - tUse) : isOpen ? (1.0 - tUse) : LeaveRest(tUse);
 
 	float3 rC, gC, bC;
 	float rM, gM, bM, rR, gR, bR;
@@ -957,7 +965,7 @@ float4 RenderBirefringent(float2 px)
 	float snap = (isOpen || kind == 5) ? bell((t - 0.80) / 0.065) * gM * 0.34 : 0.0;
 	finalRgb = saturate(GlassLight(finalRgb, spectralRim + snap * float3(0.92, 0.97, 1.0)));
 
-	float meet = isOpen ? smoothstep(0.84, 1.0, t) : (kind == 5 ? RestMeet() : 1.0 - smoothstep(0.0, 0.05, t));
+	float meet = isOpen ? smoothstep(0.84, 1.0, t) : (kind == 5 ? RestMeet() : LeaveMeet());
 	if (meet > 0.0) finalRgb = lerp(finalRgb, FrameAt(px), meet);
 	return float4(finalRgb, 1.0);
 }
@@ -968,7 +976,7 @@ float4 RenderSoapUnzip(float2 px)
 	bool isOpen = (kind == 1);
 	bool isFold = (kind == 3 || kind == 5);
 	float tUse = isOpen ? smoothstep(0.0, 0.84, t) : t;
-	float ft = kind == 5 ? ComeToRest(1.0 - tUse) : isOpen ? (1.0 - tUse) : tUse;
+	float ft = kind == 5 ? ComeToRest(1.0 - tUse) : isOpen ? (1.0 - tUse) : LeaveRest(tUse);
 
 	float2 ws = max(windowRect.zw, float2(1.0, 1.0));
 	float2 hs = 0.5 * ws;
@@ -1031,7 +1039,7 @@ float4 RenderSoapUnzip(float2 px)
 		finalRgb = saturate(GlassLight(lerp(bg, beadRgb, filmAlpha), mist * irid * 1.4));
 	}
 
-	float meet = isOpen ? smoothstep(0.84, 1.0, t) : (kind == 5 ? RestMeet() : 1.0 - smoothstep(0.0, 0.05, t));
+	float meet = isOpen ? smoothstep(0.84, 1.0, t) : (kind == 5 ? RestMeet() : LeaveMeet());
 	if (meet > 0.0) finalRgb = lerp(finalRgb, FrameAt(px), meet);
 	return float4(finalRgb, 1.0);
 }
@@ -1042,7 +1050,7 @@ float4 RenderCrystalOrigami(float2 px)
 	bool isOpen = (kind == 1);
 	bool isFold = (kind == 3 || kind == 5);
 	float tUse = isOpen ? smoothstep(0.0, 0.84, t) : t;
-	float ft = kind == 5 ? ComeToRest(1.0 - tUse) : isOpen ? (1.0 - tUse) : tUse;
+	float ft = kind == 5 ? ComeToRest(1.0 - tUse) : isOpen ? (1.0 - tUse) : LeaveRest(tUse);
 
 	float2 ws = max(windowRect.zw, float2(1.0, 1.0));
 	float2 hs0 = 0.5 * ws;
@@ -1112,7 +1120,7 @@ float4 RenderCrystalOrigami(float2 px)
 		}
 	}
 
-	float meet = isOpen ? smoothstep(0.84, 1.0, t) : (kind == 5 ? RestMeet() : 1.0 - smoothstep(0.0, 0.05, t));
+	float meet = isOpen ? smoothstep(0.84, 1.0, t) : (kind == 5 ? RestMeet() : LeaveMeet());
 	if (meet > 0.0) finalRgb = lerp(finalRgb, FrameAt(px), meet);
 	return float4(finalRgb, 1.0);
 }
@@ -1123,7 +1131,7 @@ float4 RenderDiamondCut(float2 px)
 	bool isOpen = (kind == 1);
 	bool isFold = (kind == 3 || kind == 5);
 	float tUse = isOpen ? smoothstep(0.0, 0.84, t) : t;
-	float ft = kind == 5 ? ComeToRest(1.0 - tUse) : isOpen ? (1.0 - tUse) : tUse;
+	float ft = kind == 5 ? ComeToRest(1.0 - tUse) : isOpen ? (1.0 - tUse) : LeaveRest(tUse);
 
 	float2 ws = max(windowRect.zw, float2(1.0, 1.0));
 	float2 hs0 = 0.5 * ws;
@@ -1187,7 +1195,7 @@ float4 RenderDiamondCut(float2 px)
 		finalRgb = lerp(bg, col, alpha);
 	}
 
-	float meet = isOpen ? smoothstep(0.84, 1.0, t) : (kind == 5 ? RestMeet() : 1.0 - smoothstep(0.0, 0.05, t));
+	float meet = isOpen ? smoothstep(0.84, 1.0, t) : (kind == 5 ? RestMeet() : LeaveMeet());
 	if (meet > 0.0) finalRgb = lerp(finalRgb, FrameAt(px), meet);
 	return float4(finalRgb, 1.0);
 }
@@ -1200,10 +1208,10 @@ float4 main(float4 position : SV_Position) : SV_Target
 	[branch] if (style >= 7 && style <= 16)
 	{
 		const bool reverse = kind == 1 || kind == 5;
-		float phase = reverse ? ComeToRest(1. - t) : t;
+		float phase = reverse ? ComeToRest(1. - t) : LeaveRest(t);
 		float2 destination = kind == 3 || kind == 5 || style >= 15 ? anchor : windowRect.xy + .5 * windowRect.zw;
 		float4 animated = MotionLab::Render(style, position.xy, windowRect, destination, phase, true);
-		float meet = reverse ? RestMeet() : 1. - smoothstep(0., .05, phase);
+		float meet = reverse ? RestMeet() : LeaveMeet();
 		if (meet > 0.) animated.rgb = lerp(animated.rgb, FrameAt(position.xy), meet);
 		return animated;
 	}

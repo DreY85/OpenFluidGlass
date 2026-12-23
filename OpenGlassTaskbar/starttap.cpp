@@ -414,7 +414,8 @@ namespace
 						wchar_t cls[32]{};
 						const bool isTray = fg && GetClassNameW(fg, cls, ARRAYSIZE(cls))
 							&& (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd"));
-						if (fg && fg != m_window && !isTray)
+						// Going over to Search is not a close: Start stays up until Windows swaps the two.
+						if (fg && fg != m_window && !isTray && !IsSearch(fg))
 						{
 							try
 							{
@@ -445,6 +446,22 @@ namespace
 			}
 			Log(L"publishing, window 0x" + Hex(reinterpret_cast<UINT64>(m_window)) + (m_share ? L"" : L", but no share") + (wake ? L"" : L", no wake event"));
 			Wake(L"start");
+		}
+
+		// Whether the window is Search's. Clicked in Start's search box, Search takes the foreground 250 ms before Start gives
+		// way to it. A menu hidden at once left the glass empty for all of that.
+		static bool IsSearch(HWND window)
+		{
+			DWORD pid{};
+			GetWindowThreadProcessId(window, &pid);
+			const HANDLE process = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+			if (!process) return false;
+			wchar_t path[MAX_PATH];
+			DWORD size = ARRAYSIZE(path);
+			const bool named = QueryFullProcessImageNameW(process, 0, path, &size) != FALSE;
+			CloseHandle(process);
+			const wchar_t* name = named ? wcsrchr(path, L'\\') : nullptr;
+			return name && !_wcsicmp(name + 1, L"SearchHost.exe");
 		}
 
 		// Highest ancestor sharing MainMenu's exact box (the same root RoundCorners walks), so any outer border

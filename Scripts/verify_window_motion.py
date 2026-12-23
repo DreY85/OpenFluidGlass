@@ -192,8 +192,9 @@ namespace SearchSlide {
     BOOL ScreenInfo(HMONITOR,MONITORINFO* info){info->rcMonitor={0,0,1920,1080};return TRUE;}
     HMONITOR ScreenOf(const RECT*,DWORD){return nullptr;}
     UINT ScreenDpi(HWND){return 96;}
-    // seen: every how many ms the TAP hears of the menu, 0 never. Returns the largest distance between glass and menu.
-    double Run(bool startShown, bool knowsParked, int seen, double lag, bool& ended){
+    // seen: every how many ms the TAP hears of the menu, 0 never. late: how old its word is by the end of the slide.
+    // Returns the largest distance between glass and menu.
+    double Run(bool startShown, bool knowsParked, int seen, double lag, bool& ended, double late=0){
         const RECT menu{543,154,1377,1020};
         Surface start, search;
         Surface& flyout=startShown?start:search;
@@ -211,7 +212,8 @@ namespace SearchSlide {
         double worst=0;
         for(double ms=1000;ms<1000+lag+200;ms+=4){
             const double at=std::clamp(ms-1000-lag,0.,200.);
-            if(seen && int(ms-1000)%seen==0) flyout.rect={menu.left,menu.top+LONG(CloseAt(at)),menu.right,menu.bottom+LONG(CloseAt(at))};
+            const LONG told=LONG(CloseAt(at-late*at/200));
+            if(seen && int(ms-1000)%seen==0) flyout.rect={menu.left,menu.top+told,menu.right,menu.bottom+told};
             show=false;
             place=flyout.rect;
             /* CLOSE_SLIDE */
@@ -241,13 +243,21 @@ void testSearchSlide(){
     }
     assert(most-least<1000/30.);    // one start time fits all four within half a frame either way
     bool ended{};
-    for(bool start:{true,false}) for(bool parked:{true,false}) for(int seen:{0,16}) for(double lag:{16.,24.,32.}){
+    for(bool start:{true,false}) for(bool parked:{true,false}) for(int seen:{0,16}) for(double doubt:{-8.,0.,8.}){
         if(start && !parked) continue;    // Start always parked its menu before
+        const double lag=(start?CloseDelay:SearchCloseDelay)+doubt;
         const double off=Run(start,parked,seen,lag,ended);
         assert(ended);
         printf("%s%s glass off by at most %.0f px, close %.0f ms after the focus went%s\n",start?"Start":"Search",parked?"":" before Start's first opening",off,lag,seen?"":", menu unseen");
         fflush(stdout);
-        assert(off<=(seen ? 5 : lag==24. ? 1 : 190));    // unseen, 8 ms of doubt are that much at the very end
+        assert(off<=(seen ? 6 : doubt==0 ? 1 : 190));    // unseen, 8 ms of doubt are that much at the very end
+    }
+    // Search's TAP was 47 ms behind by the end of a recorded close, and the glass followed it: 345 px behind the outline.
+    for(double lag:{50.,66.,75.,90.,100.}){
+        const double off=Run(false,true,16,lag,ended,47);
+        printf("Search glass off by at most %.0f px with a late TAP, close %.0f ms after the focus went\n",off,lag);
+        fflush(stdout);
+        assert(ended && off<=950-CloseAt(CloseLength-1000/150.));    // half a 75 Hz frame, at the very end
     }
 }
 
@@ -256,7 +266,14 @@ struct Snapshot {
     float m_keptScale=1.f;
     ULONGLONG m_keptAt{};
     bool m_shotStale{};
-    std::vector<UINT32> m_keptPixels;
+    std::vector<UINT32> m_keptPixels, m_firstPixels;
+    RECT m_firstRect{}, m_shotRect{};
+    float m_firstScale=1.f, m_shotScale=1.f;
+    ULONGLONG m_shotAt{};
+    bool m_keptLight{}, m_firstLight{}, m_shotLight{}, m_keptFirst{};
+    static inline bool light{};
+    static bool LightMode(){return light;}
+    /* KEEP */
     ULONGLONG GetTickCount64() const { return clockMs; }
     /* KEPT */
     /* INVALIDATE */
@@ -275,7 +292,7 @@ struct Snapshot {
     DWORD selected{4}, m_sequence{}, m_style{};
     bool m_hasStyle{};
     GlassMotion::Layer m_layer{};
-    bool m_introGlass{};
+    bool m_dissolve{};
     Clock::time_point m_revealAt{};
     static constexpr float kOpenDurationMs=360.f;
     float m_scale{}, m_fromPhase{}, m_curPhase{}, m_durationMs{}, m_anchorX{};
@@ -308,8 +325,66 @@ struct Snapshot {
     template <typename Fn>
     /* TICK */
 };
+void testOpeningPicture(const RECT& rest, const RECT& other){
+    Snapshot menu;
+    const auto shoot=[&](UINT32 mark,bool first){
+        std::vector<UINT32> pixels{mark};
+        menu.m_shotRect=rest;menu.m_shotLight=Snapshot::light;menu.m_shotAt=clockMs;
+        menu.Keep(pixels,first);
+    };
+    const auto opens=[&](){const auto* p=menu.OpeningPicture(rest,1.f);return p?p->front():0u;};
+    assert(!opens());
+    shoot(1,true);assert(opens()==1);
+    shoot(2,false);shoot(3,false);
+    assert(opens()==1 && menu.m_keptPixels.front()==3);    // later ones may be scrolled
+    clockMs+=3600000;
+    assert(opens()==1 && !menu.HasKept(rest,1.f));
+    shoot(4,true);assert(opens()==4);
+    menu.DropRecent();assert(opens()==1 && !menu.HasKept(rest,1.f));    // over to Search right after it
+    shoot(5,true);menu.AgeSnapshot();
+    assert(opens()==5 && !menu.HasKept(rest,1.f));    // new wallpaper: opens with it, does not close with it
+    Snapshot::light=true;assert(!opens());
+    Snapshot::light=false;assert(opens()==5);
+    assert(!menu.OpeningPicture(other,1.f) && !menu.OpeningPicture(rest,1.25f));
+    assert(menu.BeginOpen(nullptr,rest,225,1.f) && menu.m_dissolve && !menu.intros);
+    menu.Stop();
+    shoot(6,true);
+    assert(menu.BeginOpen(nullptr,rest,225,1.f) && !menu.m_dissolve);    // fresh: nothing to dissolve
+    menu.Stop();
+    shoot(7,false);
+    assert(opens()==6 && menu.HasKept(rest,1.f) && menu.BeginOpen(nullptr,rest,225,1.f) && menu.m_dissolve);
+    menu.Stop();
+    menu.InvalidateSnapshot();assert(!opens());
+    clockMs=1000;
+    printf("Start: opens with the first picture of the last visit, whatever its age\n");
+}
+// The window droplet's own curves, straight from the shader.
+namespace Droplet {
+    float t{};
+    float saturate(double v){return float(std::clamp(v,0.,1.));}
+    float smoothstep(double a,double b,double x){const double u=std::clamp((x-a)/(b-a),0.,1.);return float(u*u*(3-2*u));}
+    /* DROPLET_REST */
+}
+void testDropletRest(){
+    using namespace Droplet;
+    float last=0, speed=0;
+    for(int i=0;i<=1000;++i){
+        t=i/1000.f;
+        const float gone=LeaveRest(t);
+        assert(t>leaveFor || gone==0);    // no motion until DWM's frame has gone
+        assert(t<leaveFor || LeaveMeet()<1e-4f);
+        assert(t<.25f || gone==t);
+        assert(gone>=last && gone<=t+1e-6f);
+        assert(i<2 || std::abs(gone-last-speed)<1.2e-4f);    // no jump in speed either
+        speed=gone-last;last=gone;
+        assert(t>restFor || ComeToRest(t)==0);
+        assert(RestMeet()<1e-4f || ComeToRest(1-t)==0);
+    }
+    printf("Windows: still while DWM's frame hands over, then on time from a quarter on\n");
+}
 int main(){
     testCommit();
+    testDropletRest();
     using namespace WindowMotionHandler;
     using namespace OpenGlass::MotionSettings;
     for (DWORD i=0; i<StyleCount; ++i) assert(Style(i)==i);
@@ -340,7 +415,8 @@ int main(){
             assert(menu.BeginOpen(nullptr,rest,225,1.f));
             assert(menu.m_layer==layers[id] && menu.captures==0);
             assert(menu.m_durationMs==360.f && menu.m_fromPhase==(id==4?0.68f:0.98f));
-            assert(menu.intros==(scenario!=1) && menu.uploads==(scenario==1));
+            const bool pictureIn=scenario==1 || scenario==2;    // one older than 15 s still opens Start, no empty plate
+            assert(menu.intros==!pictureIn && menu.uploads==int(pictureIn) && menu.m_dissolve==(scenario!=1));
             menu.selected=(id+1)%StyleCount;
             int reveals=0;
             auto reveal=[&](){++reveals;};
@@ -465,6 +541,7 @@ int main(){
     clockMs=1000;
     snap.InvalidateSnapshot();
     assert(!snap.HasKept(rest,1.f) && snap.m_shotStale);
+    testOpeningPicture(rest,other);
     for(int fail=0;fail<=6;++fail){
         Snapshot close;
         close.failStep=fail;
@@ -761,6 +838,8 @@ def main():
         "TICK": section(LENS, "bool Tick(", "private:"),
         "CLOSE_TIMES": section(LENS, "inline constexpr float kShortCloseMs", "inline constexpr float kOverlayPadLogical").replace("inline constexpr", "static constexpr"),
         "KEPT": section(LENS, "bool HasKept", "bool ReadyForClose"),
+        "KEEP": section(LENS, "void Keep(", "// Starts the matching style Open animation"),
+        "DROPLET_REST": section("OpenGlass/WindowDroplet.PS.hlsl", "static const float restFor", "// Both copies hold"),
         "BEGIN_CLOSE": section(LENS, "bool BeginClose(", "// Advances Open or Close"),
         "INVALIDATE": section(LENS, "void InvalidateSnapshot", "// Hides the reusable overlay"),
     }

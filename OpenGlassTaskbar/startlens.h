@@ -93,10 +93,22 @@ namespace StartLens
 		bool Active() const { return m_mode != Mode::Idle; }
 		bool FinishingOpen() const { return m_mode == Mode::Opening && m_finishing; }
 
+		// A picture recent enough to stand in for the menu: what shows through its glass has hardly changed since.
 		bool HasKept(const RECT& rest, float scale) const
 		{
 			return !m_keptPixels.empty() && EqualRect(&rest, &m_keptRect) && scale == m_keptScale
-				&& GetTickCount64() - m_keptAt <= 15000;
+				&& m_keptAt && GetTickCount64() - m_keptAt <= 15000;
+		}
+
+		// What an opening starts with, whatever its age. An empty plate flew in instead whenever Start had been closed for
+		// 15 s. Start opens on its first page, so the first picture of a visit suits it best, not the last one, which may
+		// have been scrolled. Null without a picture of this size and mode.
+		const std::vector<UINT32>* OpeningPicture(const RECT& rest, float scale) const
+		{
+			const bool light = LightMode();
+			const bool kept = !m_keptPixels.empty() && EqualRect(&rest, &m_keptRect) && scale == m_keptScale && light == m_keptLight;
+			const bool first = !m_firstPixels.empty() && EqualRect(&rest, &m_firstRect) && scale == m_firstScale && light == m_firstLight;
+			return kept && (m_keptFirst || !first) ? &m_keptPixels : first ? &m_firstPixels : nullptr;
 		}
 
 		bool ReadyForClose(const RECT& rest, float scale) const
@@ -107,7 +119,21 @@ namespace StartLens
 
 		void InvalidateSnapshot()
 		{
-			m_keptPixels.clear();
+			m_firstPixels = {};
+			DropRecent();
+		}
+
+		// Only the last picture goes, as it may show Search. The first one of the visit was taken well before.
+		void DropRecent()
+		{
+			m_keptPixels = {};
+			m_keptAt = 0;
+			DropShot();
+		}
+
+		// A new wallpaper or accent colour only shows through the glass. The menu itself is still right for the next opening.
+		void AgeSnapshot()
+		{
 			m_keptAt = 0;
 			DropShot();
 		}
@@ -191,24 +217,39 @@ namespace StartLens
 			catch (const std::exception&) { return false; }
 			m_shotRect = rest;
 			m_shotScale = scale;
+			m_shotLight = LightMode();
 			m_shotAt = GetTickCount64();
 			m_shotStale = false;
 			return true;
 		}
 
-		// Keeps the finished copy, if the menu has stood still since it was asked for.
-		bool TakeShot()
+		// Keeps the finished copy, if the menu has stood still since it was asked for. first: none was kept yet this visit.
+		bool TakeShot(bool first)
 		{
 			if (!m_shot.valid() || m_shot.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
 			std::vector<UINT32> pixels;
 			try { pixels = m_shot.get(); }
 			catch (const std::exception&) { return false; }
 			if (m_shotStale || pixels.empty()) return false;
+			Keep(pixels, first);
+			return true;
+		}
+
+		void Keep(std::vector<UINT32>& pixels, bool first)
+		{
+			if (m_keptFirst && !m_keptPixels.empty())
+			{
+				m_firstPixels.swap(m_keptPixels);
+				m_firstRect = m_keptRect;
+				m_firstScale = m_keptScale;
+				m_firstLight = m_keptLight;
+			}
 			m_keptPixels.swap(pixels);
 			m_keptRect = m_shotRect;
 			m_keptScale = m_shotScale;
+			m_keptLight = m_shotLight;
 			m_keptAt = m_shotAt;
-			return true;
+			m_keptFirst = first;
 		}
 
 		// Starts the matching style Open animation (phase 1 -> 0, erupting/unfolding from the Start button)
@@ -240,8 +281,10 @@ namespace StartLens
 			m_finishing = false;
 			m_finishFrames = 0;
 
-			m_introGlass = !HasKept(rest, scale);
-			const bool ready = m_introGlass ? UploadIntroGlass(w, h) : UploadPixels(m_keptPixels, w, h);
+			const auto* picture = OpeningPicture(rest, scale);
+			// An older picture shows what was behind Start back then, so it dissolves into the live menu, as the plate does.
+			m_dissolve = picture != &m_keptPixels || !HasKept(rest, scale);
+			const bool ready = picture ? UploadPixels(*picture, w, h) : UploadIntroGlass(w, h);
 			if (!ready || !DrawPhase(m_fromPhase, false))
 			{
 				ResetDevice();
@@ -365,7 +408,7 @@ namespace StartLens
 				{
 					if (++m_finishFrames >= 2)
 					{
-						if (m_introGlass)
+						if (m_dissolve)
 						{
 							const float elapsed = std::chrono::duration<float, std::milli>(Clock::now() - m_revealAt).count();
 							const float t = std::clamp(elapsed / 80.f, 0.f, 1.f);
@@ -505,6 +548,14 @@ namespace StartLens
 			return b;
 		}
 
+		static bool LightMode()
+		{
+			DWORD light{}, bytes = sizeof(light);
+			RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+				L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &bytes);
+			return light != 0;
+		}
+
 		// Cold opens use no screenshot or guessed menu content. Fill the existing GPU texture
 		// in place with a tinted sheet, a diagonal reflection and antialiased corners.
 		bool UploadIntroGlass(int width, int height)
@@ -512,10 +563,7 @@ namespace StartLens
 			DWORD accent = 0xff5489cc;
 			BOOL opaque{};
 			if (FAILED(DwmGetColorizationColor(&accent, &opaque))) accent = 0xff5489cc;
-			DWORD light{}, bytes = sizeof(light);
-			RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-				L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &bytes);
-			const unsigned base = light ? 152 : 14;
+			const unsigned base = LightMode() ? 152 : 14;
 			const unsigned red = base + ((accent >> 16) & 255) / 5;
 			const unsigned green = base + ((accent >> 8) & 255) / 5;
 			const unsigned blue = base + (accent & 255) / 5;
@@ -895,7 +943,7 @@ namespace StartLens
 		ComPtr<IDCompositionVisual> m_visual;
 		ComPtr<IDCompositionEffectGroup> m_fade;
 		Clock::time_point m_revealAt{};
-		bool m_introGlass{};
+		bool m_dissolve{};	// the opening ends by fading out over the live menu
 		int m_surfW{}, m_surfH{};
 		int m_texW{}, m_texH{};
 		RECT m_rest{};
@@ -922,10 +970,16 @@ namespace StartLens
 		std::vector<UINT32> m_keptPixels;
 		RECT m_keptRect{};
 		float m_keptScale{};
-		ULONGLONG m_keptAt{};
+		ULONGLONG m_keptAt{};	// 0: too old to stand in for the menu
+		bool m_keptLight{}, m_keptFirst{};
+		std::vector<UINT32> m_firstPixels;	// the first picture of the visit, once a later one was kept
+		RECT m_firstRect{};
+		float m_firstScale{};
+		bool m_firstLight{};
 		std::future<std::vector<UINT32>> m_shot;	// the copy under way, if any
 		RECT m_shotRect{};
 		float m_shotScale{};
+		bool m_shotLight{};
 		ULONGLONG m_shotAt{};
 		bool m_shotStale{};
 	};
