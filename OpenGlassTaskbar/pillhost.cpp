@@ -871,6 +871,15 @@ namespace
 		return false;
 	}
 
+	// A pill that did not follow the taskbar in or out of the topmost windows. It is in front of the taskbar then.
+	bool BandBroken()
+	{
+		if (!g_tray || !IsWindowVisible(g_tray)) return false;
+		const bool topmost = IsTopmost(g_tray);
+		for (const HWND pill : g_pills) if (pill && IsWindowVisible(pill) && IsTopmost(pill) != topmost) return true;
+		return false;
+	}
+
 	void WatchOrder()
 	{
 		if (!g_orderWatchUntil) SetTimer(g_host, OrderTimer, USER_TIMER_MINIMUM, nullptr);
@@ -1174,7 +1183,9 @@ namespace
 					KillTimer(window, OrderTimer);
 					g_orderWatchUntil = 0;
 				}
-				else if (tick >= g_orderStuckUntil && OrderBroken()) Follow();
+				// For minutes at a time, mostly from when Start opens, Windows may not list the pills under the taskbar though
+				// they show there, and each failed try starts the pause anew. It must not hold back a pill that is really in front.
+				else if (BandBroken() || (tick >= g_orderStuckUntil && OrderBroken())) Follow();
 				return 0;
 			}
 			Follow();

@@ -154,6 +154,7 @@ struct Snapshot {
     RECT m_keptRect{};
     float m_keptScale=1.f;
     ULONGLONG m_keptAt{};
+    bool m_shotStale{};
     std::vector<UINT32> m_keptPixels;
     ULONGLONG GetTickCount64() const { return clockMs; }
     /* KEPT */
@@ -358,7 +359,7 @@ int main(){
     assert(!snap.HasKept(rest,1.f));
     clockMs=1000;
     snap.InvalidateSnapshot();
-    assert(!snap.HasKept(rest,1.f));
+    assert(!snap.HasKept(rest,1.f) && snap.m_shotStale);
     for(int fail=0;fail<=6;++fail){
         Snapshot close;
         close.failStep=fail;

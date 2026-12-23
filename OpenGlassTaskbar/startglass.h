@@ -595,7 +595,7 @@ namespace StartGlass
 		bool glassBorderless = true;
 		bool keptThisOpen{};
 		bool reachedRestThisOpen{};
-		ULONGLONG keptAt{};
+		ULONGLONG keptAt{}, shotAt{};	// when the picture in hand was taken, and when the last one was asked for
 		StartLens::Controller lensController;
 		HWND snapshotOwner{};
 		bool out{};	// uncloaked, on screen or parked below it
@@ -693,7 +693,7 @@ namespace StartGlass
 			const bool firstOnScreen = startShown && start.onScreen && !startWasUp && !shown;
 			const bool wasUp = startWasUp;
 			const ULONGLONG lastKept = keptAt;
-			if (!startShown) { startWasUp = false; keptThisOpen = false; reachedRestThisOpen = false; keptAt = 0; }
+			if (!startShown) { startWasUp = false; keptThisOpen = false; reachedRestThisOpen = false; keptAt = shotAt = 0; }
 			else if (start.onScreen && !start.unparked) startWasUp = true;
 			else if (startWasUp && search.visible) startShown = false;
 			// Search draws its results over Start a moment before Start gives way, so a picture taken just then may hold them.
@@ -762,6 +762,7 @@ namespace StartGlass
 				closing = true;
 				show = false;
 			}
+			bool resting = false;	// Start stands still, so a copy of it is a picture of the menu at rest
 			if (startShown && start.onScreen && !closing && ms - seenAt > 100)
 			{
 				rest = start.rect;
@@ -774,16 +775,21 @@ namespace StartGlass
 					lensController.Prewarm(instance, rest, scale);
 					// Search holds the foreground and stays uncloaked behind Start for as long as Start is open. Leaving
 					// that case out meant no picture was ever kept, and every close had to start with the menu in view.
-					if (shown && !hideStartMenu && now && (now == start.window || now == search.window) && (!keptThisOpen ? (ms - seenAt > 120) : (tick - keptAt >= 500)))
+					resting = shown && !hideStartMenu && now && (now == start.window || now == search.window);
+					if (resting && lensController.TakeShot())
 					{
-						if (lensController.CaptureKeep(rest, scale))
-						{
-							keptThisOpen = true;
-							keptAt = tick;
-						}
+						keptThisOpen = true;
+						keptAt = shotAt;
 					}
+					// The menu changes with what the user does in it, and its fades end within 300 ms. The rest, a new
+					// wallpaper for one, can wait 5 s, as each copy has DWM draw the whole screen once more.
+					LASTINPUTINFO input{ sizeof(input) };
+					const bool touched = !GetLastInputInfo(&input) || static_cast<LONG>(input.dwTime + 300 - static_cast<DWORD>(shotAt)) >= 0;
+					if (resting && (!shotAt ? ms - seenAt > 120 : tick - shotAt >= (touched ? 500u : 5000u)) && lensController.BeginShot(rest, scale))
+						shotAt = tick;
 				}
 			}
+			if (!resting) lensController.DropShot();
 			// A fresh Start rests its menu where it laid it out, so its first opening goes by the uncloak like every other.
 			if (start.unparked && IsRectEmpty(&rest)) rest = start.laidOut;
 			RECT place = rect;
@@ -842,7 +848,7 @@ namespace StartGlass
 				hideStartMenu = true;
 				keptThisOpen = false;
 				reachedRestThisOpen = false;
-				keptAt = 0;
+				keptAt = shotAt = 0;
 				anchorAt = openAt = slideAt = 0;
 				if (start.wake) SetEvent(start.wake);
 			}

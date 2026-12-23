@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <exception>
+#include <future>
 #include <vector>
 #include "GlassMotion.h"
 #include "../Common/PillWave.hpp"
@@ -102,7 +104,11 @@ namespace StartLens
 		{
 			m_keptPixels.clear();
 			m_keptAt = 0;
+			DropShot();
 		}
+
+		// A copy under way was meant for a menu at rest. Once the menu moves, hides or is pressed, it no longer counts.
+		void DropShot() { m_shotStale = true; }
 
 		// Hides the reusable overlay without tearing down the SwapChain/DComp target, eliminating
 		// the 20-45 ms cold-creation hitch on subsequent Start opens/closes.
@@ -160,19 +166,43 @@ namespace StartLens
 			EnsureSurface(instance, bounds, w, h);
 		}
 
-		// Captures a fresh Start + Fluid Glass snapshot while Start rests peacefully on screen so the next Open
-		// plays the full selected optical style immediately with zero flash.
-		bool CaptureKeep(const RECT& rest, float scale)
+		// Copies Start with its glass while it rests on screen, for the next close and open. The copy takes DWM about
+		// 75 ms, so it is made on another thread and picked up by TakeShot.
+		bool BeginShot(const RECT& rest, float scale)
 		{
-			if (m_mode != Mode::Idle) return false;
+			if (m_mode != Mode::Idle || m_shot.valid()) return false;
 			const int w = rest.right - rest.left;
 			const int h = rest.bottom - rest.top;
 			if (w < 64 || h < 64 || w > 4096 || h > 4096) return false;
-			// CaptureRect only writes after a successful copy. Reuse storage between stationary captures.
-			if (!CaptureRect(rest, scale, m_keptPixels)) return false;
-			m_keptRect = rest;
-			m_keptScale = scale;
-			m_keptAt = GetTickCount64();
+			try
+			{
+				m_shot = std::async(std::launch::async, [rest, scale]
+				{
+					std::vector<UINT32> pixels;
+					if (!CaptureRect(rest, scale, pixels)) pixels.clear();
+					return pixels;
+				});
+			}
+			catch (const std::exception&) { return false; }
+			m_shotRect = rest;
+			m_shotScale = scale;
+			m_shotAt = GetTickCount64();
+			m_shotStale = false;
+			return true;
+		}
+
+		// Keeps the finished copy, if the menu has stood still since it was asked for.
+		bool TakeShot()
+		{
+			if (!m_shot.valid() || m_shot.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+			std::vector<UINT32> pixels;
+			try { pixels = m_shot.get(); }
+			catch (const std::exception&) { return false; }
+			if (m_shotStale || pixels.empty()) return false;
+			m_keptPixels.swap(pixels);
+			m_keptRect = m_shotRect;
+			m_keptScale = m_shotScale;
+			m_keptAt = m_shotAt;
 			return true;
 		}
 
@@ -687,14 +717,23 @@ namespace StartLens
 			return true;
 		}
 
-		bool CaptureRect(const RECT& rect, float scale, std::vector<UINT32>& pixels)
+		static bool CaptureRect(const RECT& rect, float scale, std::vector<UINT32>& pixels)
 		{
 			const int width = rect.right - rect.left;
 			const int height = rect.bottom - rect.top;
+			// DWM draws a copy of the screen into a surface as large as the part asked for, and some of the glass looks lay
+			// out what they show by the size of that surface. Asked for the menu alone, its glass came back with other stars
+			// and the black hole inside the menu. So the whole monitor is copied and the menu cut out of it.
+			MONITORINFO monitor{ sizeof(monitor) };
+			RECT common{};
+			const bool whole = GetMonitorInfoW(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST), &monitor)
+				&& IntersectRect(&common, &rect, &monitor.rcMonitor) && EqualRect(&common, &rect);
+			const RECT area = whole ? monitor.rcMonitor : rect;
+			const int areaWidth = area.right - area.left, areaHeight = area.bottom - area.top;
 			BITMAPINFO info{};
 			info.bmiHeader.biSize = sizeof(info.bmiHeader);
-			info.bmiHeader.biWidth = width;
-			info.bmiHeader.biHeight = -height;
+			info.bmiHeader.biWidth = areaWidth;
+			info.bmiHeader.biHeight = -areaHeight;
 			info.bmiHeader.biPlanes = 1;
 			info.bmiHeader.biBitCount = 32;
 			info.bmiHeader.biCompression = BI_RGB;
@@ -707,9 +746,9 @@ namespace StartLens
 			if (memory)
 			{
 				const HGDIOBJ old = SelectObject(memory, bitmap);
-				// Taken twice a second while Start rests open, so without CAPTUREBLT, which can make the pointer blink. The
+				// Taken again and again while Start rests open, so without CAPTUREBLT, which can make the pointer blink. The
 				// screen DC holds the composed picture either way (compared pixel by pixel, layered windows included).
-				ok = old && old != HGDI_ERROR && BitBlt(memory, 0, 0, width, height, screenDc, rect.left, rect.top, SRCCOPY) != FALSE;
+				ok = old && old != HGDI_ERROR && BitBlt(memory, 0, 0, areaWidth, areaHeight, screenDc, area.left, area.top, SRCCOPY) != FALSE;
 				ok = ok && GdiFlush();
 				if (old && old != HGDI_ERROR) SelectObject(memory, old);
 				DeleteDC(memory);
@@ -717,10 +756,12 @@ namespace StartLens
 			ReleaseDC(nullptr, screenDc);
 			if (ok && bits)
 			{
-				const auto* src = static_cast<const UINT32*>(bits);
+				const auto* src = static_cast<const UINT32*>(bits) + static_cast<size_t>(rect.top - area.top) * areaWidth + (rect.left - area.left);
 				try
 				{
-					pixels.assign(src, src + static_cast<size_t>(width) * height);
+					pixels.resize(static_cast<size_t>(width) * height);
+					for (int y = 0; y < height; ++y)
+						std::copy_n(src + static_cast<size_t>(y) * areaWidth, width, pixels.data() + static_cast<size_t>(y) * width);
 				}
 				catch (const std::bad_alloc&)
 				{
@@ -834,5 +875,10 @@ namespace StartLens
 		RECT m_keptRect{};
 		float m_keptScale{};
 		ULONGLONG m_keptAt{};
+		std::future<std::vector<UINT32>> m_shot;	// the copy under way, if any
+		RECT m_shotRect{};
+		float m_shotScale{};
+		ULONGLONG m_shotAt{};
+		bool m_shotStale{};
 	};
 }
