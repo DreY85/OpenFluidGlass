@@ -30,7 +30,9 @@ namespace StartLens
 	inline constexpr float kStillMenuMs = 24.f;	// after a dismissal the menu has not visibly moved for this long
 	// Windows slides its menu out within 140 ms of the dismissal (measured on a recording). Past this it is gone even if Start never replied.
 	inline constexpr float kNativeGoneMs = 160.f;
-	inline constexpr float kOverlayPadLogical = 56.f;	// transparent margin on L/R/Top for shards, RGB planes & diamond corners
+	// Room around the menu for what the styles throw past it. Measured over all of them: 167 px sideways, 150 below, 116
+	// above. The surface used to end 56 px out and right at the menu's bottom, which cut their light off in a straight line.
+	inline constexpr float kOverlayPadLogical = 176.f;
 
 	inline LRESULT CALLBACK OverlayProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 	{
@@ -466,12 +468,13 @@ namespace StartLens
 		static RECT ComputeBounds(const RECT& rest, float scale)
 		{
 			const LONG pad = static_cast<LONG>(std::lround(kOverlayPadLogical * (std::max)(0.5f, scale)));
-			RECT b{ rest.left - pad, rest.top - pad, rest.right + pad, rest.bottom };
+			RECT b{ rest.left - pad, rest.top - pad, rest.right + pad, rest.bottom + pad };
 			MONITORINFO mi{ sizeof(mi) };
 			if (GetMonitorInfoW(MonitorFromRect(&rest, MONITOR_DEFAULTTONEAREST), &mi))
 			{
 				b.left = (std::max)(b.left, mi.rcMonitor.left);
-				b.top = (std::max)(b.top, mi.rcMonitor.top);
+				// Never the whole monitor, or Explorer could take the overlay for a full-screen app and lower the taskbar.
+				b.top = (std::max)(b.top, mi.rcMonitor.top + 1);
 				b.right = (std::min)(b.right, mi.rcMonitor.right);
 				b.bottom = (std::min)(b.bottom, mi.rcMonitor.bottom);
 			}
@@ -617,7 +620,8 @@ namespace StartLens
 				return true;
 			DestroyAll();
 			m_overlay = CreateWindowExW(
-				WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+				// It reaches over the taskbar, so the mouse goes through it to whatever is below.
+				WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
 				kOverlayClass, L"", WS_POPUP,
 				bounds.left, bounds.top, surfW, surfH,
 				nullptr, nullptr, instance, nullptr);
@@ -842,8 +846,8 @@ namespace StartLens
 				static_cast<float>(m_rest.right - m_rest.left),
 				static_cast<float>(m_rest.bottom - m_rest.top)
 			};
-			// Anchor right at the bottom rim directly over the Start button on the taskbar pill.
-			const GlassMotion::Point anchor{ m_anchorX, static_cast<float>(sh) - 4.f * m_scale };
+			// Anchor right at the menu's bottom rim, directly over the Start button on the taskbar pill.
+			const GlassMotion::Point anchor{ m_anchorX, rect.y + rect.height - 4.f * m_scale };
 			const GlassMotion::Layer useLayer = flat ? GlassMotion::Layer::Flat : m_layer;
 			const HRESULT draw = m_motion.Draw(m_context.Get(), m_target.Get(), static_cast<UINT>(sw), static_cast<UINT>(sh),
 				m_frosted ? m_frostedView.Get() : m_texture.Get(), rect, anchor, useLayer, phase, m_scale, nullptr, true);
