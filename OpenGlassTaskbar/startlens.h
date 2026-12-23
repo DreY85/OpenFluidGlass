@@ -28,6 +28,9 @@ namespace StartLens
 	inline constexpr float kCloseDurationMs = 340.f;
 	inline constexpr float kShortCloseMs = 180.f;	// the least a fold that had to wait for the menu still gets
 	inline constexpr float kStillMenuMs = 24.f;	// after a dismissal the menu has not visibly moved for this long
+	// A picture put up at a dismissal goes again if Start has not said by then that it hides its menu: the menu slides 8 px in this time.
+	inline constexpr float kPictureFirstMs = 50.f;
+	inline constexpr float kHiddenGoneMs = 100.f;	// from Start hiding its menu on, it is gone by now even without the compositor's word
 	// Windows slides its menu out within 140 ms of the dismissal (measured on a recording). Past this it is gone even if Start never replied.
 	inline constexpr float kNativeGoneMs = 160.f;
 	// Room around the menu for what the styles throw past it. Measured over all of them: 167 px sideways, 150 below, 116
@@ -252,8 +255,8 @@ namespace StartLens
 		}
 
 		// Prepare the snapshot off screen. A topmost app window is not guaranteed
-		// to cover Start. Never present its icons while the native menu can move
-		// in front of them. A reversal already owns the visible overlay.
+		// to cover Start, so its icons go up only while the native menu still stands
+		// in the same place. A reversal already owns the visible overlay.
 		template <typename Fn>
 		bool BeginClose(HINSTANCE instance, const RECT& rest, LONG startButtonX, float scale, float startProgress, Fn&& onCaptured, bool sliding = false, bool preparing = false)
 		{
@@ -278,7 +281,8 @@ namespace StartLens
 			Stop();
 			const std::vector<UINT32>* uploadSrc = nullptr;
 			std::vector<UINT32> freshPixels;
-			if (HasKept(rest, scale))
+			const bool kept = HasKept(rest, scale);
+			if (kept)
 			{
 				// Reuse the stationary snapshot captured while Start rested open: starts in <1 ms with zero
 				// BitBlt hitch and never captures a half-slid-down or already-pre-hidden Start menu.
@@ -325,6 +329,9 @@ namespace StartLens
 			m_previewVisible = false;
 			m_preparing = preparing;
 			m_slideStarted = sliding;
+			// Dismissed any other way, the menu is about to slide, so there is no time to wait for the picture. It goes up
+			// together with the request, and about when the icons go. It used to wait for Start's word, two frames of bare glass.
+			m_pictureFirst = !preparing && !sliding && kept && m_fromPhase == 0.f;
 			// At a press the menu stands still, and Start is asked to hide it only once its picture is on screen under it.
 			// Asked first, Start was sometimes the quicker one, and the icons blinked out for up to 67 ms.
 			if (preparing && !sliding)
@@ -332,6 +339,11 @@ namespace StartLens
 				if (!ShowOverlay()) return false;
 				m_previewVisible = true;
 				WaitShown();
+			}
+			else if (m_pictureFirst)
+			{
+				if (!ShowOverlay()) return false;
+				m_previewVisible = true;
 			}
 			m_begin = Clock::now();
 			m_mode = Mode::Closing;
@@ -343,7 +355,7 @@ namespace StartLens
 		// so the caller unhides StartMenu + uncloaks StartGlass underneath while the overlay holds the crisp
 		// final frame for 2 vblanks (zero blank gap, zero flash).
 		template <typename Fn>
-		bool Tick(Fn&& onRevealLive, bool committed, bool departed = false, bool moved = false, bool hold = false)
+		bool Tick(Fn&& onRevealLive, bool committed, bool departed = false, bool moved = false, bool hold = false, bool hidden = false)
 		{
 			if (m_mode == Mode::Idle) return false;
 
@@ -397,7 +409,8 @@ namespace StartLens
 			// the fold may start and the texture we may safely show, never whether the style plays.
 			if (m_waitForHide)
 			{
-				m_slideStarted |= moved || departed;
+				// Once Start hides its menu, where that menu goes no longer shows.
+				if (!m_previewVisible || !hidden) m_slideStarted |= moved || departed;
 				if (m_preparing && !hold)
 				{
 					m_preparing = false;
@@ -408,17 +421,28 @@ namespace StartLens
 					// A mouse-down alone is not a dismissal. The menu stands still, with its picture under it since BeginClose.
 					return true;
 				}
+				const float waited = std::chrono::duration<float, std::milli>(Clock::now() - m_begin).count();
 				if (m_previewVisible && !committed && !departed)
 				{
-					// Dismissed before the reply: the menu is about to slide, so its picture goes from under it.
-					HideOverlay();
-					m_previewVisible = false;
+					// The picture stays as long as Start's icons are on their way out, or still stand over it.
+					if (hidden ? waited < kHiddenGoneMs : m_pictureFirst && !m_slideStarted && waited < kPictureFirstMs) return true;
+					if (!hidden)
+					{
+						// The menu is about to slide, so its picture goes from under it.
+						HideOverlay();
+						m_previewVisible = false;
+					}
+				}
+				if (m_previewVisible)
+				{
+					// The picture has stood in for the menu since the dismissal. It folds from there, in the time that is left.
+					m_durationMs = (std::max)(kShortCloseMs, m_durationMs - waited);
+					m_begin = Clock::now();
 				}
 				if (!m_previewVisible)
 				{
 					// Start draws above this overlay. Nothing may show here while its own icons can still be seen:
 					// they slid across the fold as a second menu. The glass stays where it is meanwhile.
-					const float waited = std::chrono::duration<float, std::milli>(Clock::now() - m_begin).count();
 					if (waited >= m_durationMs)
 					{
 						Stop();
@@ -889,6 +913,7 @@ namespace StartLens
 		bool m_finishing{};
 		bool m_waitForHide{};
 		bool m_previewVisible{};
+		bool m_pictureFirst{};	// the picture went up at the dismissal, before Start's word
 		bool m_preparing{}, m_slideStarted{}, m_glassOnly{}, m_frosted{};
 		ComPtr<ID3D11Texture2D> m_frostedPixels;
 		ComPtr<ID3D11ShaderResourceView> m_frostedView;

@@ -48,6 +48,7 @@ Classic Glass holds the first seven styles, Fluid Collection the next four and S
 
 - The taskbar icons no longer turn blurry for a moment when Start or a window opens or closes from the taskbar.
 - Start closes as one menu. Its icons no longer slide over the closing animation.
+- Search keeps its glass until it has slid off the screen. Its text no longer stands bare on the desktop.
 
 ### Settings app
 

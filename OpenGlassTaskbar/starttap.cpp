@@ -10,6 +10,7 @@
 #undef GetCurrentTime	// windows.h macro clashes with C++/WinRT
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -405,7 +406,7 @@ namespace
 				core.Activated([this](auto&&, const winrt::Windows::UI::Core::WindowActivatedEventArgs& args)
 				{
 					// On deactivation to another window/desktop (not taskbar right-click), hide Start's Composition
-					// Visual immediately at t=0 ms so Windows' native slide-down never ghosts behind our Close overlay.
+					// Visual before Windows' native slide-down shows, so it never ghosts behind our Close overlay.
 					if (!g_search && args.WindowActivationState() == winrt::Windows::UI::Core::CoreWindowActivationState::Deactivated
 						&& m_outline && m_glassVisible && !m_hiddenByLens && !m_lensPlaying && CanPreHideClose() && MotionSetting())
 					{
@@ -417,6 +418,7 @@ namespace
 						{
 							try
 							{
+								AwaitPicture();
 								const ULONGLONG now = GetTickCount64();
 								SetMenuOpacity(0.0);
 								m_preHidden = true;
@@ -429,6 +431,8 @@ namespace
 						}
 					}
 					Wake(L"activated");
+					// Announced to the host, but no close came of it.
+					if (!g_search && !m_closeToken) PublishCloseAck(0);
 				});
 				const auto dispatcher = core.Dispatcher();
 				if (wake) std::thread([this, wake, dispatcher]
@@ -476,6 +480,27 @@ namespace
 			if (m_moved) SetEvent(m_moved);
 		}
 
+		// Tells the host that the menu is about to hide, and gives it a moment to put the menu's picture up first. Hidden
+		// at once, the icons were gone for a frame or more before the picture came. The host needs a few ms, and sets the
+		// hide bit once the picture is up. The menu does not visibly slide before 24 ms, so this never waits that long.
+		void AwaitPicture()
+		{
+			const auto answered = [this]() { return (GetWindowLongPtrW(m_glassHwnd, GWLP_USERDATA) & StartGlassHideBit) != 0; };
+			const LONG token = StartCloseToken(GetWindowLongPtrW(m_glassHwnd, GWLP_USERDATA));
+			if (!token || !m_moved || answered()) return;
+			const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+			if (!timer) return;
+			PublishCloseAck(-token);
+			LARGE_INTEGER due{};
+			due.QuadPart = -5000;	// half a millisecond
+			const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(StartPictureWait);
+			while (!answered() && std::chrono::steady_clock::now() < until)
+			{
+				if (!SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) || WaitForSingleObject(timer, 5) != WAIT_OBJECT_0) break;
+			}
+			CloseHandle(timer);
+		}
+
 		void EndCloseCommit()
 		{
 			if (!m_closeToken) return;
@@ -511,6 +536,7 @@ namespace
 						m_closeRoot = visual;
 					}
 					m_closeCommit = visual.Compositor().RequestCommitAsync();
+					PublishCloseAck(-token);
 				}
 				// Poll from the existing rendering loop. No blocking on the XAML
 				// thread and no callbacks that could outlive a close or a new menu.

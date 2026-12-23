@@ -565,7 +565,8 @@ namespace StartGlass
 		HWND glass{};
 		bool shown{}, focused{}, closing{}, met{}, startWasUp{}, hurried{}, searchWasOut{}, taskbarHeld{};
 		DWORD startPid{}, searchPid{};
-		RECT last{}, seen{}, parked{}, rest = LoadSavedStartRest(), slideFrom{};
+		RECT last{}, seen{}, parked{}, rest = LoadSavedStartRest(), slideFrom{}, slideTo{};
+		bool slideOfStart{};	// the glass slides away with Start, not with Search
 		LONG step{}, stepBefore{}, slideSeen{};
 		bool fromBelow{};	// the last step came from below every screen
 		MotionCue::Kind lastMotion = MotionCue::StartIdle;	// the last Start cue sent to the taskbar ripple
@@ -590,7 +591,7 @@ namespace StartGlass
 			{
 				closeToken = (closeToken % StartCloseMask) + 1;
 			}
-			while (closeToken == start.closeAck);
+			while (closeToken == start.closeAck || closeToken == -start.closeAck);
 		};
 		bool glassBorderless = true;
 		bool keptThisOpen{};
@@ -914,13 +915,16 @@ namespace StartGlass
 				closeArmed && shown && !wasClosing && !lensController.Active() && EqualRect(&last, &rest), closing || dismiss);
 			const bool cancelledPress = wasHolding && !press.holding && !closing && !dismiss;
 			// Do not take a new screenshot once the shell has already moved the menu.
-			const bool alreadySliding = parkedNow || (reachedRestThisOpen && sameSize(start.rect, rest) && start.rect.top > rest.top + 2);
+			// Once Start hides its menu, only the picture shows, so where that menu slides no longer matters.
+			const bool hiding = closeArmed && (start.closeAck == closeToken || start.closeAck == -closeToken);
+			const bool slid = reachedRestThisOpen && sameSize(start.rect, rest) && start.rect.top > rest.top + 2;
+			const bool alreadySliding = parkedNow || (slid && !hiding);
 			const bool canBeginClose = (prepare || dismiss) && (startShown || (parkedNow && !search.visible))
 				&& motionOn && !lensController.ActiveClose()
 				&& ((shown && !IsRectEmpty(&last)) || (lensController.ActiveOpen() && !IsRectEmpty(&rest)));
 			if (canBeginClose)
 			{
-				closeRect = lensController.ActiveOpen() || (alreadySliding && !IsRectEmpty(&rest)) ? rest : last;
+				closeRect = lensController.ActiveOpen() || ((alreadySliding || slid) && !IsRectEmpty(&rest)) ? rest : last;
 				const RECT& targetRect = closeRect;
 				const float scale = startScaleOf();
 				const LONG btnX = StartButtonAnchorX(targetRect, scale);
@@ -970,10 +974,11 @@ namespace StartGlass
 					{
 						const bool pending = lensController.WaitingForHide();
 						const bool committed = closeToken && start.closeAck == closeToken;
+						const bool hidden = closeToken && (committed || start.closeAck == -closeToken);
 						const bool departed = start.window && ((!start.onScreen && !IsRectEmpty(&start.rect))
 							|| (!startShown && start.cloaked));
 						const bool moved = !sameSize(start.rect, closeRect) || start.rect.top > closeRect.top + 2;
-						lensController.Tick(revealLive, committed, departed, moved, press.holding);
+						lensController.Tick(revealLive, committed, departed, moved, press.holding, hidden);
 						if (pending && !lensController.ActiveClose())
 						{
 							// Only a rendering failure should cede the animation to Windows.
@@ -1074,23 +1079,41 @@ namespace StartGlass
 				// Start slides its menu away the moment it loses the foreground, mostly while its UI thread is too busy for the
 				// TAP to see it, so the glass that went at once left the menu bare. Now the glass slides away on its own, the way
 				// Start's close goes, a frame ahead, and every frame the TAP does see sets its clock right.
-				if (closing && (!wasClosing || resumeSlide) && shown && startShown && !IsRectEmpty(&parked) && sameSize(last, parked) && last.top < parked.top)
+				// Search's outline goes the same way, within half a frame of a 30 fps recording, and it stood bare on the desktop
+				// for all of it. (Its list moves twice as far as the outline. The glass belongs to the outline.)
+				if (closing && (!wasClosing || resumeSlide) && shown)
 				{
-					slideAt = nativeCloseAt + CloseDelay;
-					slideFrom = last;
-					slideSeen = slideFrom.top;
+					RECT below = parked;
+					if (!startShown && !IsRectEmpty(&last) && (IsRectEmpty(&parked) || !sameSize(last, parked)))
+					{
+						// Start has not shown yet where it parks its menu. Search goes just as far below the screen.
+						MONITORINFO monitor{ sizeof(monitor) };
+						const UINT dpi = GetDpiForWindow(search.window);
+						below = last;
+						if (GetMonitorInfoW(MonitorFromRect(&last, MONITOR_DEFAULTTONEAREST), &monitor))
+							OffsetRect(&below, 0, monitor.rcMonitor.bottom + MulDiv(24, dpi ? dpi : 96, 96) - last.top);
+					}
+					if (!IsRectEmpty(&below) && sameSize(last, below) && last.top < below.top)
+					{
+						slideAt = nativeCloseAt + CloseDelay;
+						slideFrom = last;
+						slideTo = below;
+						slideSeen = slideFrom.top;
+						slideOfStart = startShown;
+					}
 				}
 				if (slideAt)
 				{
-					const double travel = parked.top - slideFrom.top;
+					const Surface& leaving = slideOfStart ? start : search;
+					const double travel = slideTo.top - slideFrom.top;
 					const double grows = std::exp(CloseLength / CloseEase) - 1;
-					if (start.onScreen && start.rect.top != slideSeen && start.rect.top > slideFrom.top && sameSize(start.rect, slideFrom))
+					if (leaving.onScreen && leaving.rect.top != slideSeen && leaving.rect.top > slideFrom.top && sameSize(leaving.rect, slideFrom))
 					{
-						slideSeen = start.rect.top;
+						slideSeen = leaving.rect.top;
 						slideAt = ms - CloseEase * std::log(1 + (slideSeen - slideFrom.top) / travel * grows);
 					}
 					const double progress = (std::exp((ms + frame - slideAt) / CloseEase) - 1) / grows;
-					if ((now == start.window && !closing) || start.cloaked || !start.onScreen || progress >= 1) slideAt = 0;
+					if ((now == leaving.window && !closing) || leaving.cloaked || !leaving.onScreen || progress >= 1) slideAt = 0;
 					else
 					{
 						show = true;

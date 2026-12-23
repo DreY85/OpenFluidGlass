@@ -35,6 +35,7 @@ struct D2D1_RECT_F {float left,top,right,bottom;};
 struct D2D1_SIZE_U {unsigned width,height;};
 #include <vector>
 #include <chrono>
+#include <thread>
 #include "MotionSettings.hpp"
 #include "startshare.h"
 namespace Shared {
@@ -118,19 +119,52 @@ struct Tap {
     StartShare share{};
     StartShare* m_share=&share;
     HANDLE m_moved{};
+    HWND m_glassHwnd{};
     LONG m_closeToken{};
     bool shown=true;
     FakeVisual m_outline{&shown}, m_closeRoot;
     FakeCommit m_closeCommit;
     /* CLOSE_HANDOFF */
 };
+// Start announces that it hides its menu, and waits for the host's picture, but never long.
+void testAwaitPicture(){
+    const HWND glass=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,1,1,nullptr,nullptr,nullptr,nullptr);
+    const auto run=[&](Tap& tap,LONG_PTR data,int answersAfter){
+        SetWindowLongPtrW(glass,GWLP_USERDATA,data);
+        tap.m_glassHwnd=glass;
+        tap.m_moved=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+        std::thread host([&]{
+            if(answersAfter<0 || WaitForSingleObject(tap.m_moved,1000)!=WAIT_OBJECT_0) return;
+            assert(tap.share.closeAck==-StartCloseToken(data));
+            std::this_thread::sleep_for(std::chrono::milliseconds(answersAfter));
+            SetWindowLongPtrW(glass,GWLP_USERDATA,data|StartGlassHideBit);
+        });
+        const auto began=std::chrono::steady_clock::now();
+        tap.AwaitPicture();
+        const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();
+        host.join();
+        CloseHandle(tap.m_moved);
+        return ms;
+    };
+    const LONG_PTR ready=StartCloseRequest(77)|StartGlassCloseReadyBit;
+    Tap answered, silent, unarmed, already;
+    const double quick=run(answered,ready,0), limit=run(silent,ready,-1);
+    assert(answered.share.closeAck==-77 && (quick<StartPictureWait || (GetWindowLongPtrW(glass,GWLP_USERDATA)&StartGlassHideBit)==0));
+    assert(silent.share.closeAck==-77 && limit>=StartPictureWait && limit<StartPictureWait+40);
+    run(unarmed,StartGlassCloseReadyBit,-1);
+    run(already,ready|StartGlassHideBit,-1);
+    assert(!unarmed.share.closeAck && !already.share.closeAck);
+    DestroyWindow(glass);
+    printf("Start: waits for the picture %.1f ms, without an answer %.1f ms, and not at all when there is nothing to wait for\n",quick,limit);
+}
 void testCommit(){
+    testAwaitPicture();
     Tap tap;
     tap.SyncCloseCommit(1);
-    assert(!tap.shown && !tap.share.closeAck);
+    assert(!tap.shown && tap.share.closeAck==-1); // hiding, not done yet
     tap.m_closeCommit.status=FakeCommit::StatusCode::Completed;
     tap.SyncCloseCommit(2); // a new gesture supersedes the completed request
-    assert(!tap.shown && !tap.share.closeAck);
+    assert(!tap.shown && tap.share.closeAck==-2);
     tap.m_closeCommit.status=FakeCommit::StatusCode::Completed;
     tap.SyncCloseCommit(2);
     assert(tap.share.closeAck==2 && !(tap.share.sequence&1));
@@ -139,9 +173,9 @@ void testCommit(){
     tap.SyncCloseCommit(3);
     tap.m_closeCommit.status=FakeCommit::StatusCode::Error;
     tap.SyncCloseCommit(3);
-    assert(!tap.share.closeAck);
+    assert(tap.share.closeAck==-3); // never confirmed
     tap.EndCloseCommit();
-    assert(tap.shown);
+    assert(tap.shown && !tap.share.closeAck);
     tap.shown=false;
     tap.SyncCloseCommit(4);
     tap.EndCloseCommit();
@@ -150,6 +184,73 @@ void testCommit(){
 }
 
 /* PRESS */
+// The glass against Search's own slide. A 30 fps recording has its outline 2, 34, 168 and 572 px down at these frames.
+namespace SearchSlide {
+    /* CLOSE_CURVE */
+    struct Surface { HWND window{}; RECT rect{}; bool onScreen{}; DWORD cloaked{}; };
+    double CloseAt(double ms){return 950*(std::exp(ms/CloseEase)-1)/(std::exp(CloseLength/CloseEase)-1);}
+    BOOL ScreenInfo(HMONITOR,MONITORINFO* info){info->rcMonitor={0,0,1920,1080};return TRUE;}
+    HMONITOR ScreenOf(const RECT*,DWORD){return nullptr;}
+    UINT ScreenDpi(HWND){return 96;}
+    // seen: every how many ms the TAP hears of the menu, 0 never. Returns the largest distance between glass and menu.
+    double Run(bool startShown, bool knowsParked, int seen, double lag, bool& ended){
+        const RECT menu{543,154,1377,1020};
+        Surface start, search;
+        Surface& flyout=startShown?start:search;
+        flyout.window=reinterpret_cast<HWND>(1);
+        flyout.rect=menu;
+        flyout.onScreen=true;
+        (startShown?search:start).cloaked=2;
+        RECT parked=knowsParked?RECT{543,1104,1377,1970}:RECT{}, last=menu, slideFrom{}, slideTo{}, place{};
+        bool slideOfStart{}, closing=true, wasClosing=false, resumeSlide=false, shown=true, show=false;
+        double slideAt{}, nativeCloseAt=1000;
+        LONG slideSeen{};
+        const double frame=1000.0/75;
+        const HWND now=reinterpret_cast<HWND>(2);
+        const auto sameSize = [](const RECT& one, const RECT& other) { return one.left == other.left && one.right == other.right && one.bottom - one.top == other.bottom - other.top; };
+        double worst=0;
+        for(double ms=1000;ms<1000+lag+200;ms+=4){
+            const double at=std::clamp(ms-1000-lag,0.,200.);
+            if(seen && int(ms-1000)%seen==0) flyout.rect={menu.left,menu.top+LONG(CloseAt(at)),menu.right,menu.bottom+LONG(CloseAt(at))};
+            show=false;
+            place=flyout.rect;
+            /* CLOSE_SLIDE */
+            wasClosing=true;
+            if(ms-1000-lag<170) assert(show);
+            // What is on screen with the next frame.
+            if(show && ms-1000-lag+frame<186) worst=(std::max)(worst,std::abs(place.top-(menu.top+CloseAt(std::clamp(ms-1000-lag+frame,0.,200.)))));
+            shown=show;
+            if(show) last=place;
+        }
+        flyout.cloaked=2;
+        const double ms=1000+lag+204;
+        show=false;
+        /* CLOSE_SLIDE */
+        ended=!show && !slideAt;
+        return worst;
+    }
+}
+void testSearchSlide(){
+    using namespace SearchSlide;
+    double least=1e9, most=-1e9;
+    for(auto [frame,px] : {std::pair{490,2.},{492,34.},{493,168.},{495,572.}}){
+        double ms=0;
+        while(CloseAt(ms)<px) ms+=.1;
+        least=(std::min)(least,ms-(frame-490)*1000/30.);
+        most=(std::max)(most,ms-(frame-490)*1000/30.);
+    }
+    assert(most-least<1000/30.);    // one start time fits all four within half a frame either way
+    bool ended{};
+    for(bool start:{true,false}) for(bool parked:{true,false}) for(int seen:{0,16}) for(double lag:{16.,24.,32.}){
+        if(start && !parked) continue;    // Start always parked its menu before
+        const double off=Run(start,parked,seen,lag,ended);
+        assert(ended);
+        printf("%s%s glass off by at most %.0f px, close %.0f ms after the focus went%s\n",start?"Start":"Search",parked?"":" before Start's first opening",off,lag,seen?"":", menu unseen");
+        fflush(stdout);
+        assert(off<=(seen ? 5 : lag==24. ? 1 : 190));    // unseen, 8 ms of doubt are that much at the very end
+    }
+}
+
 struct Snapshot {
     RECT m_keptRect{};
     float m_keptScale=1.f;
@@ -167,7 +268,7 @@ struct Snapshot {
     enum class Mode {Idle, Opening, Closing};
     Mode m_mode{Mode::Idle};
     bool m_waitForHide{}, m_previewVisible{}, flat{}, m_finishing{}, m_overlay{}, m_chain{}, visible{};
-    bool m_preparing{}, m_slideStarted{}, m_glassOnly{}, m_frosted{};
+    bool m_preparing{}, m_pictureFirst{}, m_slideStarted{}, m_glassOnly{}, m_frosted{};
     bool UseFrostedSurface(){m_frosted=true;return failStep!=7;}
     /* FROST */
     int m_finishFrames{}, failStep{}, captures{}, uploads{}, intros{}, fades{};
@@ -252,9 +353,11 @@ int main(){
             int hide=0;
             assert(menu.BeginClose(nullptr,rest,225,1.f,1.f,[&](){++hide;}));
             assert(menu.m_layer==layers[id] && hide==1);
-            assert(menu.m_waitForHide && menu.flat && menu.m_curPhase==0.f && !menu.visible);
+            const bool pictured=menu.visible;
+            assert(pictured==menu.HasKept(rest,1.f) && !menu.waits);
+            assert(menu.m_waitForHide && menu.flat && menu.m_curPhase==0.f);
             menu.m_begin-=std::chrono::milliseconds(16);
-            assert(menu.Tick(reveal,false) && menu.m_waitForHide && menu.flat && !menu.visible);
+            assert(menu.Tick(reveal,false) && menu.m_waitForHide && menu.flat && menu.visible==pictured);
             const int uploads=menu.uploads;
             assert(menu.Tick(reveal,true) && !menu.m_waitForHide && menu.flat && menu.visible);
             assert(menu.uploads==uploads);
@@ -415,12 +518,12 @@ int main(){
         m.m_keptAt=clockMs;
         m.m_keptRect=rest;
         assert(m.BeginClose(nullptr,rest,225,1.f,1.f,[](){},false,scenario==0));
-        // At a press the picture is up before Start is asked to hide. Otherwise nothing shows before Start is out of the way.
+        // At a press the picture is on screen before Start is asked to hide. At any other dismissal it goes up with the request.
         const bool pressed=scenario==0;
-        assert(m.visible==pressed && m.waits==int(pressed) && !m.captures && m.uploads==1);
+        assert(m.visible && m.flat && m.waits==int(pressed) && !m.captures && m.uploads==1);
         auto noReveal=[](){assert(false);};
         clockMs+=16;
-        assert(m.Tick(noReveal,false,false,false,pressed) && m.visible==pressed);
+        assert(m.Tick(noReveal,false,false,false,pressed) && m.visible && m.flat);
         if(scenario==0){
             assert(press.Update(clockMs,true,true,true,false));
             assert(m.Tick(noReveal,true,false,false,press.holding));
@@ -435,6 +538,8 @@ int main(){
             clockMs+=33;
             assert(m.Tick(noReveal,false,true,true) && m.m_curPhase>0 && m.visible);
         } else {
+            // The menu moves with its icons still on it, so the picture goes from under it.
+            assert(m.Tick(noReveal,false,false,true) && !m.visible && m.m_waitForHide);
             if(scenario==4) m.failStep=6;
             if(scenario==3){
                 // No reply at all: nothing shows while Start's own icons may still be on screen.
@@ -457,9 +562,10 @@ int main(){
         assert(!m.captures && m.uploads==1 && m.m_keptPixels[0]==42);
     }
     puts("Start: button hold, release, cancellation, slide, departure, timeout and failed handoff passed");
-    // Match a 30 fps recording: the shell can keep sliding in front of a
-    // topmost window even when the host has already requested a hide.
-    for(DWORD style=0;style<StyleCount;++style) for(int delay : {0, 16, 33, 66, 100, 133, 166, 200, 281, 1000}){
+    // Closes at 75 Hz. Start hears the request after `hears` ms and hides its menu, which the compositor reports `takes` ms
+    // later. The menu itself visibly slides from 37 ms on, whatever its thread does.
+    int closes=0;
+    for(DWORD style=0;style<StyleCount;++style) for(int hears : {0, 8, 20, 45, 60, 130, 1000}) for(int takes : {8, 27, 66, 1000}){
         Tap tap;
         Snapshot m;
         m.selected=style;
@@ -467,36 +573,42 @@ int main(){
         m.m_keptAt=clockMs;
         m.m_keptRect=rest;
         const int began=clockMs;
-        int shownAt=0;
-        assert(m.BeginClose(nullptr,rest,225,1.f,1.f,[&](){tap.SyncCloseCommit(123);}));
-        for(int frame=1;frame<=18;++frame){
-            const int ms=frame*1000/30;
+        assert(m.BeginClose(nullptr,rest,225,1.f,1.f,[](){}) && m.visible && m.flat);
+        int folds=-1, bare=0;
+        float left=0.f;
+        for(int ms=4;ms<=520;ms+=4){
             clockMs=began+ms;
-            if(ms>=delay) tap.m_closeCommit.status=FakeCommit::StatusCode::Completed;
-            tap.SyncCloseCommit(123);
-            const bool parked=ms>=200;
-            const bool sliding=ms>=33 && delay>32;
-            const bool committed=tap.share.closeAck==123;
-            const bool was=m.visible;
-            m.Tick([](){assert(false);},committed,parked,sliding);
-            if(!was && m.visible) shownAt=ms;
-            // Start's own icons are gone once it replied, once it parked, or after its whole slide. Never show before.
-            if(!shownAt) assert(!committed && !parked && ms<160);
-            const float left=(std::max)(180.f,340.f-shownAt);
-            assert(m.visible==(shownAt && ms-shownAt<left));
-            if(m.visible){
-                assert(m.m_layer==layers[style] && m.uploads==1 && !m.captures);
-                assert(m.m_frosted==(shownAt>24));
-                if(ms>shownAt) assert(!m.flat && std::abs(m.m_curPhase-(ms-shownAt)/left)<0.001f);
+            if(ms>=hears+takes) tap.m_closeCommit.status=FakeCommit::StatusCode::Completed;
+            if(ms>=hears) tap.SyncCloseCommit(123);
+            const bool asked=tap.share.closeAck==-123, committed=tap.share.closeAck==123;
+            assert((asked || committed)==(ms>=hears));
+            const bool parked=ms>=220, moved=ms>=37;
+            const bool more=m.Tick([](){assert(false);},committed,parked,moved,false,asked || committed);
+            // Icons over the picture while they move would show as a second menu.
+            assert(!(m.visible && moved && ms<hears && ms<160));
+            if(folds<0 && !m.m_waitForHide && m.visible){
+                folds=ms;
+                left=(std::max)(180.f,340.f-ms);
+                assert(m.m_curPhase==0.f && m.m_layer==layers[style]);
+                assert(m.m_frosted==(hears>37));    // the picture never left, so it stays sharp
             }
+            else if(folds>=0){
+                assert(m.visible==(ms-folds<left) && more==m.visible);
+                if(m.visible) assert(!m.flat && std::abs(m.m_curPhase-(ms-folds)/left)<0.001f);
+            }
+            if(folds<0 && !m.visible) ++bare;
         }
-        assert(shownAt==(delay<=133 ? (std::max)(33,(delay*30+999)/1000*1000/30) : 166));
-        assert(!m.visible && m.m_mode==Snapshot::Mode::Idle);
+        assert(m.uploads==1 && !m.captures && !m.waits && m.m_mode==Snapshot::Mode::Idle);
+        // Answered before the menu moves, the picture stands in for it without a gap. A lost reply still folds.
+        if(hears<37) assert(!bare && folds<=104);
+        else assert(folds<=164);
         tap.EndCloseCommit();
-        assert(tap.shown);
+        assert(tap.shown && !tap.share.closeAck);
+        clockMs+=1000;
+        ++closes;
     }
     clockMs=1000;
-    puts("Start: 150 simulated 30 fps closes including late or missing compositor replies passed");
+    printf("Start: %d simulated closes including late or missing replies passed\n",closes);
     for(DWORD style=0;style<StyleCount;++style) for(bool cached:{true,false}){
         Snapshot late;
         late.selected=style;
@@ -549,7 +661,24 @@ int main(){
         }
         assert(!held.captures && held.uploads==1);
     }
-    puts("Start: 45 held presses with late hide at 60/120/144 Hz passed");
+    puts("Start: 51 held presses with late hide at 60/120/144 Hz passed");
+    {
+        // Released before the compositor's word, but Start already hides its menu: the picture stays.
+        Snapshot quick;
+        quick.m_keptAt=clockMs;
+        quick.m_keptRect=rest;
+        quick.m_keptPixels={42};
+        assert(quick.BeginClose(nullptr,rest,225,1.f,1.f,[](){},false,true) && quick.visible);
+        auto noReveal=[](){assert(false);};
+        clockMs+=20;
+        assert(quick.Tick(noReveal,false,false,false,true,true) && quick.visible);
+        clockMs+=10;
+        assert(quick.Tick(noReveal,false,false,true,false,true) && quick.visible && quick.flat);
+        clockMs+=30;
+        assert(quick.Tick(noReveal,true,false,true,false,true) && quick.visible && !quick.m_waitForHide && !quick.m_frosted);
+    }
+    puts("Start: quick click keeps the picture passed");
+    testSearchSlide();
     clockMs=1000;
     for(LONG token : {0L,1L,100L,StartCloseMask}){
         const LONG_PTR low=(LONG_PTR(1)<<40)-1;
@@ -623,6 +752,10 @@ def main():
         "EVENTS": section(CUES, "void OnDropletEvent", "void OnEvent"),
         "LAYERS": section("OpenGlassTaskbar/GlassMotion.h", "enum class Layer", "struct Rect {"),
         "BEGIN_OPEN": section(LENS, "bool BeginOpen(", "// Prepare the snapshot off screen"),
+        "CLOSE_CURVE": section("OpenGlassTaskbar/startglass.h", "constexpr double CloseEase", "\n")
+            + "\n" + section("OpenGlassTaskbar/startglass.h", "constexpr double CloseDelay", "constexpr ULONGLONG UnparkedWait"),
+        "CLOSE_SLIDE": section("OpenGlassTaskbar/startglass.h", "if (closing && (!wasClosing || resumeSlide) && shown)", "\n\t\t\t}\n\t\t\t// While cloaked, the glass waits")
+            .replace("GetMonitorInfoW", "ScreenInfo").replace("MonitorFromRect", "ScreenOf").replace("GetDpiForWindow", "ScreenDpi"),
         "PRESS": section("OpenGlassTaskbar/startglass.h", "struct StartPress", "inline bool OverStartButton"),
         "FROST": section(LENS, "static constexpr UINT FrostSize", "bool UseFrostedSurface()"),
         "TICK": section(LENS, "bool Tick(", "private:"),

@@ -38,6 +38,7 @@ inline LONG StartCloseToken(LONG_PTR data)
 	return static_cast<LONG>((data >> StartCloseShift) & StartCloseMask);
 }
 
+constexpr int StartPictureWait = 16;	// how long, in ms, a dismissed Start leaves its menu up for the host to put its picture there first
 constexpr ULONGLONG StartListenLimit = 60000;	// how long the TAP waits, in ms, for the process's XAML to start listening
 
 struct StartShare
@@ -48,6 +49,6 @@ struct StartShare
 	LONG unparked;	// Start's menu is where a fresh Start laid it out and has never been below the screen
 	LONG lensSeq;	// incremented by starttap each frame it advances the open lens reveal
 	LONG lensPhase;	// 0..10000 (phase * 10000), driven directly by starttap's CompositionTarget::Rendering
-	LONG closeAck;	// occupies the old tail padding. Zero until the Start visual hide is committed.
+	LONG closeAck;	// occupies the old tail padding. Minus the close token from just before Start hides its menu, the token itself once that is committed, else zero.
 };
 static_assert(sizeof(StartShare) == 48 && offsetof(StartShare, closeAck) == 44);
