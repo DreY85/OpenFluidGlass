@@ -1752,6 +1752,9 @@ namespace
 		return g_showWindowAsync(window, command);
 	}
 
+	// Nothing in here may allocate or write to the log: every other thread is suspended until the commit, and one of them
+	// may hold the heap lock. A log line in the -dev builds once left a starting Explorer waiting for itself, without a
+	// taskbar.
 	HRESULT Hook()
 	{
 		HRESULT hr = SlimDetoursTransactionBegin();
@@ -1785,7 +1788,6 @@ namespace
 			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_extTextOutW), ExtTextOutWHook);
 			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_getSysColor), GetSysColorHook);
 			SlimDetoursAttach(reinterpret_cast<PVOID*>(&g_setTextColor), SetTextColorHook);
-			Log(L"probe: grey-text hooks attached");
 		}
 #endif
 		return SlimDetoursTransactionCommit();
