@@ -476,6 +476,15 @@ namespace StartGlass
 			lastSaved = current;
 	}
 
+	// The menu stands below where it is known to rest, so it is still on its way up. Start's thread can stall there for
+	// longer than any frame takes, and a stall is no arrival: an opening once started from the middle of the slide, where no
+	// kept picture fits, so an empty plate stood over the taskbar.
+	inline bool OnItsWay(const RECT& menu, const RECT& rest)
+	{
+		return !IsRectEmpty(&rest) && menu.left == rest.left && menu.right == rest.right
+			&& menu.bottom - menu.top == rest.bottom - rest.top && menu.top > rest.top;
+	}
+
 	inline LONG StartButtonAnchorX(const RECT& area, float scale)
 	{
 		RECT pillRect{};
@@ -531,6 +540,9 @@ namespace StartGlass
 		POINT cursor{};
 		if (!g_pills[0] || !IsWindowVisible(g_pills[0]) || !GetWindowRect(g_pills[0], &pill) || !GetCursorPos(&cursor)) return false;
 		pill.right = (std::min)(pill.right, pill.left + std::lround(50.f * scale));
+		// The pill's window reaches above the pill, to give its waves room. A click up there is not on the button.
+		const auto wave = OpenGlass::PillWave::Unpack(static_cast<std::uint64_t>(reinterpret_cast<ULONG_PTR>(GetPropW(g_pills[0], OpenGlass::PillWave::Property))));
+		pill.top += std::lround(wave.topPad * scale);
 		// The shell button extends through the gap under the rounded pill.
 		MONITORINFO monitor{ sizeof(monitor) };
 		if (GetMonitorInfoW(MonitorFromRect(&pill, MONITOR_DEFAULTTONEAREST), &monitor)
@@ -777,7 +789,8 @@ namespace StartGlass
 				show = false;
 			}
 			bool resting = false;	// Start stands still, so a copy of it is a picture of the menu at rest
-			if (startShown && start.onScreen && !closing && ms - seenAt > 100)
+			// Where the menu rests can move down too, with a taller taskbar for one. Standing there for half a second tells it from a stall.
+			if (startShown && start.onScreen && !closing && ms - seenAt > (OnItsWay(start.rect, rest) ? 500 : 100))
 			{
 				rest = start.rect;
 				const UINT dpi = start.window ? GetDpiForWindow(start.window) : 96;
@@ -879,7 +892,8 @@ namespace StartGlass
 				const bool onScreen = start.onScreen && !IsRectEmpty(&start.rect);
 				const bool nearRest = onScreen && !IsRectEmpty(&rest) && sameSize(start.rect, rest) &&
 					std::abs(start.rect.top - rest.top) <= 4;
-				const bool settled = onScreen && (nearRest || ms - seenAt >= 36.0);
+				const bool onItsWay = OnItsWay(start.rect, rest);
+				const bool settled = onScreen && (nearRest || (ms - seenAt >= 36.0 && !onItsWay));
 				const bool timedOut = ms - lensOpenAt >= 220.0;
 				if (cancelled || settled || timedOut)
 				{
@@ -887,8 +901,8 @@ namespace StartGlass
 					hideStartMenu = false;
 					if (!cancelled && onScreen)
 					{
-						// If still sliding the last few pixels, keep the known resting rectangle.
-						if (!nearRest || ms - seenAt >= 36.0) rest = start.rect;
+						// If still sliding, or stalled on the way when the wait ran out, keep the known resting rectangle.
+						if (!onItsWay && (!nearRest || ms - seenAt >= 36.0)) rest = start.rect;
 						place = rest;
 						const float scale = startScaleOf();
 						const LONG btnX = StartButtonAnchorX(rest, scale);
