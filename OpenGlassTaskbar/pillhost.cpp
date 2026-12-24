@@ -665,11 +665,11 @@ namespace
 #ifdef FLUIDGLASS_LOGS
 	RECT g_tracedTarget{};	// the apps pill's goal last logged
 #endif
-	// Explorer can leave the taskbar in Start's band once Start closes, out of a pill's reach: putting the pill under it
-	// again held for no tick, 213 SetWindowPos calls in 10 s at 15 times the host's usual cost. A pill whose order
-	// did not hold waits a second before the next try.
+	// Putting a pill back under the taskbar may hold for no tick, which once took 213 SetWindowPos calls in 10 s at 15
+	// times the host's usual cost. A pill whose order did not hold waits before the next try, up to a second.
 	ULONGLONG g_orderRetryAt[PillCount]{};
 	ULONGLONG g_orderStuckUntil{};	// Windows would not put a pill under the taskbar: no further tries until then
+	ULONGLONG g_orderPause{};	// ms, how long that wait was. It doubles up to a second while the tries keep failing
 	ULONGLONG g_orderWatchUntil{};
 	HWND g_tray{};	// the taskbar Follow last went by
 	RECT g_lastBar{};
@@ -853,13 +853,25 @@ namespace
 		return above == expected;
 	}
 
+	// Explorer lifts the taskbar into Start's band when Start opens, and may leave it there for half a minute after Start
+	// closes. It shows above every pill then, but a pill cannot be put under it and does not find it in its own band. The
+	// failed tries used to keep the pause going all that time, so when the taskbar came back down behind a pill, nothing
+	// put that right for up to a second and the icons showed through the glass, blurred.
+	bool TrayLifted()
+	{
+		using GetWindowBandProc = BOOL(WINAPI*)(HWND, DWORD*);
+		static const auto bandOf = reinterpret_cast<GetWindowBandProc>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetWindowBand"));
+		DWORD tray{}, own{};
+		return bandOf && g_tray && bandOf(g_tray, &tray) && bandOf(g_host, &own) && tray != own;
+	}
+
 	// The taskbar leaves the topmost windows for a moment as something opens or closes from it, and a pill that stays
 	// behind is then above it: the icons showed through the glass, blurred, until the next tick. This look costs next to
 	// nothing, so it runs every few ms while the pointer is over the taskbar, where such a click comes from, and for
 	// OrderWatch after each change of foreground, which covers the keyboard. Otherwise the timer is off.
 	bool OrderBroken()
 	{
-		if (!g_tray || !IsWindowVisible(g_tray)) return false;
+		if (!g_tray || !IsWindowVisible(g_tray) || TrayLifted()) return false;
 		const bool topmost = IsTopmost(g_tray);
 		HWND above = g_tray;
 		for (const HWND pill : g_pills)
@@ -973,6 +985,18 @@ namespace
 		// Asked once a frame, and only once a pill is ready to enter.
 		int holdState = -1;
 		const auto holdEntrance = [&holdState] { if (holdState < 0) holdState = SignInShowing() || !SessionSettled(); return holdState == 1; };
+		const bool lifted = TrayLifted();
+#ifdef FLUIDGLASS_LOGS
+		{
+			// Log builds only: when the taskbar goes up into Start's band and comes back, and whether a pill is in front then.
+			static bool wasLifted{};
+			if (lifted != wasLifted)
+			{
+				wasLifted = lifted;
+				Log(lifted ? L"taskbar lifted into Start's band" : OrderBroken() ? L"taskbar back down, behind a pill" : L"taskbar back down, over the pills");
+			}
+		}
+#endif
 		HWND above = tray;
 		for (UINT index = 0; index < PillCount; ++index)
 		{
@@ -1089,7 +1113,7 @@ namespace
 			const bool hidden = !IsWindowVisible(pill), moved = minimized || rebanded || !EqualRect(&current, &want);
 			// The pause between tries is for windows that keep slipping in between. A pill in front of the taskbar does not wait.
 			const ULONGLONG tick = GetTickCount64();
-			const bool resting = tick < g_orderStuckUntil || (tick < g_orderRetryAt[index] && IsUnder(pill, above));
+			const bool resting = lifted || tick < g_orderStuckUntil || (tick < g_orderRetryAt[index] && IsUnder(pill, above));
 			const HWND between = hidden || moved || resting ? above : ShownAbove(pill, want, above);
 #ifdef FLUIDGLASS_LOGS
 			if (minimized) ++g_wakeStats.placeMinimized;
@@ -1108,8 +1132,16 @@ namespace
 				SetWindowPos(pill, above, want.left, want.top, want.right - want.left, want.bottom - want.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 				if (between != above)
 				{
-					if (!IsUnder(pill, above)) g_orderStuckUntil = tick + 1000;
-					else if (ShownAbove(pill, want, above) != above) g_orderRetryAt[index] = tick + 1000;
+					if (!IsUnder(pill, above))
+					{
+						g_orderPause = std::clamp<ULONGLONG>(g_orderPause * 2, 60, 1000);
+						g_orderStuckUntil = tick + g_orderPause;
+					}
+					else
+					{
+						g_orderPause = 0;
+						if (ShownAbove(pill, want, above) != above) g_orderRetryAt[index] = tick + 1000;
+					}
 				}
 			}
 			above = pill;
@@ -1183,8 +1215,7 @@ namespace
 					KillTimer(window, OrderTimer);
 					g_orderWatchUntil = 0;
 				}
-				// For minutes at a time, mostly from when Start opens, Windows may not list the pills under the taskbar though
-				// they show there, and each failed try starts the pause anew. It must not hold back a pill that is really in front.
+				// The pause must not hold back a pill that is surely in front.
 				else if (BandBroken() || (tick >= g_orderStuckUntil && OrderBroken())) Follow();
 				return 0;
 			}
@@ -1351,6 +1382,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int)
 	// Posted, not called: the event can arrive while Follow is under way.
 	SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, [](HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD)
 	{
+		// Whatever kept the pills from going under the taskbar may be over now, so the next try comes at once.
+		g_orderStuckUntil = g_orderPause = 0;
 		WatchOrder();
 		PostMessageW(g_host, WM_TIMER, OrderTimer, 0);
 	}, 0, 0, WINEVENT_OUTOFCONTEXT);

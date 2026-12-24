@@ -520,9 +520,29 @@ namespace MotionLab
 
 #include "CinematicMotion.hlsli"
 
+#ifndef MOTION_NATIVE
+	// The picture lies still for this much of the way, while the flat picture and the style trade places. The two used to
+	// mix while the style was already turned by up to 6 degrees, and the menu showed double for a frame.
+	static const float restFor = .05;
+
+	// LeaveRest of WindowDroplet.PS.hlsl: still up to restFor, then it gathers speed. From 25% on it is where it would
+	// have been without the wait. An opening runs the same way backwards, so it comes to rest softly.
+	float LeaveStill(float way)
+	{
+		const float slows = .25, span = slows - restFor;
+		if (way >= slows) return way;
+		float u = saturate((way - restFor) / span);
+		return u * u * (3. * slows - span + u * (span - 2. * slows));
+	}
+#endif
+
 	float4 Render(uint id, float2 pixel, float4 bounds, float2 target, float phase, bool opaque)
 	{
 		phaseOff = saturate(phase);
+#ifndef MOTION_NATIVE
+		const float way = phaseOff;
+		if (!opaque) phaseOff = LeaveStill(way);
+#endif
 		hasBackdrop = opaque;
 		coverage = 0;
 		screenCenter = bounds.xy + bounds.zw * .5;
@@ -559,11 +579,11 @@ namespace MotionLab
 		float alpha = max(coverage, max(col.r, max(col.g, col.b)));
 		float4 overlay = float4(col, saturate(alpha)) * (1. - endFade);
 #ifndef MOTION_NATIVE
-		if (phaseOff < .05)
+		if (way < restFor)
 		{
 			float2 uv = (pixel - bounds.xy) / bounds.zw;
 			float4 original = surface.SampleLevel(linearClamp, saturate(uv), 0) * (all(uv >= 0.) && all(uv <= 1.));
-			overlay = lerp(original, overlay, smoothstep(0., .05, phaseOff));
+			overlay = lerp(original, overlay, smoothstep(0., restFor, way));
 		}
 #endif
 		return overlay;

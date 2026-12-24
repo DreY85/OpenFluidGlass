@@ -1195,7 +1195,7 @@ namespace StartGlass
 			}
 			if (!IsRectEmpty(&place) && (!EqualRect(&place, &last) || g_glassReturned))
 			{
-				SetWindowPos(glass, HWND_TOPMOST, place.left, place.top, place.right - place.left, place.bottom - place.top, SWP_NOACTIVATE);
+				SetWindowPos(glass, lensController.Cover(), place.left, place.top, place.right - place.left, place.bottom - place.top, SWP_NOACTIVATE);
 				last = place;
 			}
 			g_glassReturned = false;

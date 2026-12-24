@@ -92,6 +92,8 @@ namespace StartLens
 		bool ActiveOpen() const { return m_mode == Mode::Opening; }
 		bool Active() const { return m_mode != Mode::Idle; }
 		bool FinishingOpen() const { return m_mode == Mode::Opening && m_finishing; }
+		// What Start's glass goes under. On top of the picture it blurred and darkened it for the last frames of an opening.
+		HWND Cover() const { return m_overlay && IsWindowVisible(m_overlay) ? m_overlay : HWND_TOPMOST; }
 
 		// A picture recent enough to stand in for the menu: what shows through its glass has hardly changed since.
 		bool HasKept(const RECT& rest, float scale) const
