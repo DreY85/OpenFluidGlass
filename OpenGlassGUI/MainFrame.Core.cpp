@@ -2182,6 +2182,11 @@ namespace OpenGlass
 				return;
 			}
 		}
+		// wxWidgets leaves the last window of an app on screen while its controls go one by one, so it emptied out
+		// before it closed. Hidden first, it closes as it looked. A hidden window sends nothing that would run the
+		// idle loop, which is where wxWidgets deletes it.
+		Hide();
+		wxWakeUpIdle();
 		event.Skip();
 	}
 }

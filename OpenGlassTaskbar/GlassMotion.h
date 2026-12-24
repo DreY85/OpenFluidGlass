@@ -131,6 +131,7 @@ namespace GlassMotion
 
 	// PT coordinates are physical pixels relative to the render target. Textures
 	// contain premultiplied RGBA in the same color space as the target.
+	// An opacity below 1 fades the result, on a target that holds nothing else.
 	class Renderer
 	{
 	public:
@@ -138,7 +139,7 @@ namespace GlassMotion
 		HRESULT Draw(ID3D11DeviceContext* immediate, ID3D11RenderTargetView* target,
 			UINT width, UINT height, ID3D11ShaderResourceView* texture, Rect rect,
 			Point anchor, Layer layer, float phase, float dpiScale = 1.f,
-			ID3D11ShaderResourceView* backdrop = nullptr, bool compositionAlpha = false);
+			ID3D11ShaderResourceView* backdrop = nullptr, bool compositionAlpha = false, float opacity = 1.f);
 	private:
 		template<typename T> using Ptr = Microsoft::WRL::ComPtr<T>;
 		Ptr<ID3D11DeviceContext> m_commands;

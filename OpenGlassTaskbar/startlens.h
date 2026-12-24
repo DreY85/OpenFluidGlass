@@ -147,6 +147,7 @@ namespace StartLens
 		{
 			m_mode = Mode::Idle;
 			m_frosted = false;
+			m_landing = false;
 			m_finishing = false;
 			m_finishFrames = 0;
 			if (m_overlay && IsWindow(m_overlay))
@@ -162,9 +163,10 @@ namespace StartLens
 		{
 			m_mode = Mode::Idle;
 			m_frosted = false;
+			m_landing = false;
 			m_finishing = false;
 			m_finishFrames = 0;
-			m_fade.Reset();
+			m_drawn.Reset();
 			m_visual.Reset();
 			m_compTarget.Reset();
 			m_target.Reset();
@@ -278,6 +280,7 @@ namespace StartLens
 			m_fromPhase = m_layer == GlassMotion::Layer::SoapFold ? 0.68f : 0.98f;
 			m_curPhase = m_fromPhase;
 			m_durationMs = kOpenDurationMs;
+			m_landing = false;
 			m_finishing = false;
 			m_finishFrames = 0;
 
@@ -312,6 +315,7 @@ namespace StartLens
 			if (m_mode == Mode::Opening && !m_finishing && m_overlay && m_chain && EqualRect(&m_rest, &rest) && m_scale == scale)
 			{
 				m_waitForHide = false;	// the opening already owns the visible image
+				m_landing = false;
 				m_fromPhase = m_curPhase;
 				m_durationMs = (std::max)(90.f, kCloseDurationMs * (1.f - m_fromPhase));
 				m_begin = Clock::now();
@@ -394,9 +398,9 @@ namespace StartLens
 			return true;
 		}
 
-		// Advances Open or Close by one vblank-locked frame. On Open completion, invokes onRevealLive once
-		// so the caller unhides StartMenu + uncloaks StartGlass underneath while the overlay holds the crisp
-		// final frame for 2 vblanks (zero blank gap, zero flash).
+		// Advances Open or Close by one vblank-locked frame. On Open completion, invokes onRevealLive once the crisp
+		// final frame is on screen, so the caller unhides StartMenu + uncloaks StartGlass underneath while the overlay
+		// holds that frame for 2 more vblanks (zero blank gap, zero flash).
 		template <typename Fn>
 		bool Tick(Fn&& onRevealLive, bool committed, bool departed = false, bool moved = false, bool hold = false, bool hidden = false)
 		{
@@ -412,7 +416,7 @@ namespace StartLens
 						{
 							const float elapsed = std::chrono::duration<float, std::milli>(Clock::now() - m_revealAt).count();
 							const float t = std::clamp(elapsed / 80.f, 0.f, 1.f);
-							if (t < 1.f && FadeIntro(1.f - t * t * (3.f - 2.f * t))) return true;
+							if (t < 1.f && DrawPhase(0.f, true, 1.f - t * t * (3.f - 2.f * t))) return true;
 						}
 						Stop();
 						return false;
@@ -424,13 +428,23 @@ namespace StartLens
 				if (frac >= 1.f)
 				{
 					m_curPhase = 0.f;
-					if (!DrawPhase(0.f, true))
+					if (!m_landing)
 					{
-						DestroyAll();
-						ResetDevice();
-						onRevealLive();
-						return false;
+						if (!DrawPhase(0.f, true))
+						{
+							DestroyAll();
+							ResetDevice();
+							onRevealLive();
+							return false;
+						}
+						MarkFrame();
+						m_landing = true;
+						return true;
 					}
+					// A busy GPU can be frames late with this one, and DWM needs one more to show it. The live menu came up
+					// meanwhile, and stood over a picture that was still turned.
+					if (!FrameDone(150) || ++m_finishFrames < 2) return true;
+					m_landing = false;
 					m_revealAt = Clock::now();
 					m_finishing = true;
 					m_finishFrames = 0;
@@ -650,13 +664,6 @@ namespace StartLens
 			return UploadIntroGlass(m_texW, m_texH);
 		}
 
-		bool FadeIntro(float opacity)
-		{
-			if (!m_fade && FAILED(m_composition->CreateEffectGroup(&m_fade))) return false;
-			return SUCCEEDED(m_fade->SetOpacity(opacity)) && SUCCEEDED(m_visual->SetEffect(m_fade.Get()))
-				&& SUCCEEDED(m_composition->Commit());
-		}
-
 		bool UploadPixels(const std::vector<UINT32>& pixels, int width, int height)
 		{
 			if (!m_tex2d || pixels.size() < static_cast<size_t>(width) * height) return false;
@@ -874,8 +881,7 @@ namespace StartLens
 
 		bool ShowOverlay()
 		{
-			// An interrupted cold-open fade must not change the opacity of the next gesture.
-			if ((m_fade && FAILED(m_visual->SetEffect(nullptr))) || FAILED(m_composition->Commit()) || !SetWindowPos(m_overlay, HWND_TOPMOST,
+			if (FAILED(m_composition->Commit()) || !SetWindowPos(m_overlay, HWND_TOPMOST,
 				m_bounds.left, m_bounds.top, m_surfW, m_surfH, SWP_NOACTIVATE | SWP_SHOWWINDOW))
 			{
 				ResetDevice();
@@ -884,19 +890,29 @@ namespace StartLens
 			return true;
 		}
 
+		// FrameDone tells when the GPU has finished the frame just presented. DWM shows it no sooner. Past the limit it is
+		// taken as done, so a stuck GPU never holds Start back.
+		void MarkFrame()
+		{
+			m_markedAt = Clock::now();
+			const D3D11_QUERY_DESC desc{ D3D11_QUERY_EVENT };
+			if (!m_drawn && FAILED(m_device->CreateQuery(&desc, &m_drawn))) return;
+			m_context->End(m_drawn.Get());
+			m_context->Flush();
+		}
+
+		bool FrameDone(int limitMs)
+		{
+			return !m_drawn || m_context->GetData(m_drawn.Get(), nullptr, 0, 0) != S_FALSE
+				|| Clock::now() - m_markedAt >= std::chrono::milliseconds(limitMs);
+		}
+
 		// Returns once the frame just presented can be seen: the GPU has drawn it, and DWM has taken in the window and
 		// composed again. A window shown for the first time may otherwise come up a few frames after it was asked for.
 		void WaitShown()
 		{
-			const D3D11_QUERY_DESC desc{ D3D11_QUERY_EVENT };
-			ComPtr<ID3D11Query> drawn;
-			if (SUCCEEDED(m_device->CreateQuery(&desc, &drawn)))
-			{
-				m_context->End(drawn.Get());
-				m_context->Flush();
-				const auto from = Clock::now();
-				while (m_context->GetData(drawn.Get(), nullptr, 0, 0) == S_FALSE && Clock::now() - from < std::chrono::milliseconds(50)) Sleep(1);
-			}
+			MarkFrame();
+			while (!FrameDone(50)) Sleep(1);
 			m_composition->WaitForCommitCompletion();
 			DwmFlush();
 		}
@@ -906,7 +922,9 @@ namespace StartLens
 			if (m_overlay && IsWindow(m_overlay)) ShowWindow(m_overlay, SW_HIDE);
 		}
 
-		bool DrawPhase(float phase, bool flat)
+		// The opacity is part of the frame. Set on the visual instead, it reached the screen before the frame it was meant
+		// for, and the menu faded out while it was still turned.
+		bool DrawPhase(float phase, bool flat, float opacity = 1.f)
 		{
 			const float clear[4]{};
 			m_context->ClearRenderTargetView(m_target.Get(), clear);
@@ -922,7 +940,7 @@ namespace StartLens
 			const GlassMotion::Point anchor{ m_anchorX, rect.y + rect.height - 4.f * m_scale };
 			const GlassMotion::Layer useLayer = flat ? GlassMotion::Layer::Flat : m_layer;
 			const HRESULT draw = m_motion.Draw(m_context.Get(), m_target.Get(), static_cast<UINT>(sw), static_cast<UINT>(sh),
-				m_frosted ? m_frostedView.Get() : m_texture.Get(), rect, anchor, useLayer, phase, m_scale, nullptr, true);
+				m_frosted ? m_frostedView.Get() : m_texture.Get(), rect, anchor, useLayer, phase, m_scale, nullptr, true, opacity);
 			return draw == S_OK && m_chain->Present(0, 0) == S_OK;
 		}
 
@@ -941,8 +959,8 @@ namespace StartLens
 		ComPtr<ID3D11ShaderResourceView> m_texture;
 		ComPtr<IDCompositionTarget> m_compTarget;
 		ComPtr<IDCompositionVisual> m_visual;
-		ComPtr<IDCompositionEffectGroup> m_fade;
-		Clock::time_point m_revealAt{};
+		ComPtr<ID3D11Query> m_drawn;
+		Clock::time_point m_markedAt{}, m_revealAt{};
 		bool m_dissolve{};	// the opening ends by fading out over the live menu
 		int m_surfW{}, m_surfH{};
 		int m_texW{}, m_texH{};
@@ -958,6 +976,7 @@ namespace StartLens
 		float m_durationMs{ kCloseDurationMs };
 		Clock::time_point m_begin{};
 		Mode m_mode{ Mode::Idle };
+		bool m_landing{};	// the last frame of the opening is on its way to the screen
 		bool m_finishing{};
 		bool m_waitForHide{};
 		bool m_previewVisible{};

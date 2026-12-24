@@ -78,7 +78,7 @@ namespace GlassMotion
 		D3D11_BLEND_DESC blend{};
 		auto& rt = blend.RenderTarget[0];
 		rt.BlendEnable = TRUE;
-		rt.SrcBlend = rt.SrcBlendAlpha = D3D11_BLEND_ONE;
+		rt.SrcBlend = rt.SrcBlendAlpha = D3D11_BLEND_BLEND_FACTOR;
 		rt.DestBlend = rt.DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
 		rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
 		rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
@@ -97,11 +97,11 @@ namespace GlassMotion
 	HRESULT Renderer::Draw(ID3D11DeviceContext* immediate, ID3D11RenderTargetView* target,
 		UINT width, UINT height, ID3D11ShaderResourceView* texture, Rect rect,
 		Point anchor, Layer layer, float phase, float dpiScale,
-		ID3D11ShaderResourceView* backdrop, bool compositionAlpha)
+		ID3D11ShaderResourceView* backdrop, bool compositionAlpha, float opacity)
 	{
 		if (!m_commands || !immediate || !target || !texture) return E_POINTER;
 		if (!width || !height || !(rect.width > 0) || !(rect.height > 0) || !(dpiScale > 0) ||
-			!std::isfinite(rect.x + rect.y + rect.width + rect.height + anchor.x + anchor.y + phase + dpiScale) ||
+			!std::isfinite(rect.x + rect.y + rect.width + rect.height + anchor.x + anchor.y + phase + dpiScale + opacity) ||
 			static_cast<UINT>(layer) > static_cast<UINT>(Layer::IncursionOpen)) return E_INVALIDARG;
 		const bool isOpenStyle = IsOpenLayer(layer);
 		const bool isFoldOrClose = layer == Layer::Fold || layer == Layer::Seam || (layer >= Layer::PrismFold && !isOpenStyle);
@@ -127,7 +127,9 @@ namespace GlassMotion
 		c->RSSetViewports(1, &viewport);
 		c->RSSetState(m_raster.Get());
 		c->OMSetRenderTargets(1, &target, nullptr);
-		c->OMSetBlendState(m_blend.Get(), nullptr, UINT_MAX);
+		opacity = std::clamp(opacity, 0.f, 1.f);
+		const float factor[4]{ opacity, opacity, opacity, opacity };
+		c->OMSetBlendState(m_blend.Get(), factor, UINT_MAX);
 		c->VSSetShader(m_vs.Get(), nullptr, 0);
 		c->PSSetShader(m_ps.Get(), nullptr, 0);
 		c->VSSetConstantBuffers(0, 1, m_parameters.GetAddressOf());

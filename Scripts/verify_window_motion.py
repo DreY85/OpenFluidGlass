@@ -311,9 +311,16 @@ struct Snapshot {
     bool EnsureSurface(HINSTANCE,RECT,int,int){return failStep!=3;}
     void DestroyAll(){Stop();}
     bool UploadIntroGlass(int,int){++intros;return failStep!=4;}
-    bool FadeIntro(float opacity){++fades;return opacity>=0.f && opacity<=1.f;}
     bool UploadPixels(const std::vector<UINT32>& data,int,int){++uploads;return !data.empty() && failStep!=4;}
-    bool DrawPhase(float,bool isFlat){flat=isFlat;return failStep!=5;}
+    bool DrawPhase(float,bool isFlat,float opacity=1.f){
+        flat=isFlat;
+        if(opacity<1.f){++fades;assert(isFlat && m_finishing && opacity>=0.f);}
+        return failStep!=5;
+    }
+    bool m_landing{}, gpuDone{true};
+    int marks{};
+    void MarkFrame(){++marks;}
+    bool FrameDone(int) const {return gpuDone;}
     void ResetDevice(){Stop();}
     bool ShowOverlay(){visible=failStep!=6; return visible;}
     void WaitShown(){assert(visible); ++waits;}
@@ -421,9 +428,16 @@ int main(){
             int reveals=0;
             auto reveal=[&](){++reveals;};
             menu.m_begin-=std::chrono::milliseconds(400);
-            assert(menu.Tick(reveal,false) && reveals==1 && menu.m_layer==layers[id]);
-            assert(menu.Tick(reveal,false));
-            menu.m_revealAt-=std::chrono::milliseconds(100);
+            menu.gpuDone=false;
+            // The live menu waits for the straight picture, however late the GPU is with it.
+            for (int late=0;late<3;++late) assert(menu.Tick(reveal,false) && !reveals && menu.flat && !menu.m_finishing && menu.marks==1);
+            menu.gpuDone=true;
+            assert(menu.Tick(reveal,false) && !reveals && menu.flat);    // DWM still has to show it
+            assert(menu.Tick(reveal,false) && reveals==1 && menu.m_finishing && !menu.m_landing && menu.m_layer==layers[id]);
+            assert(menu.Tick(reveal,false) && !menu.fades);
+            menu.m_revealAt-=std::chrono::milliseconds(40);
+            assert(menu.Tick(reveal,false)==menu.m_dissolve && menu.fades==int(menu.m_dissolve) && reveals==1);
+            menu.m_revealAt-=std::chrono::milliseconds(60);
             assert(!menu.Tick(reveal,false) && reveals==1);
             menu.selected=id;
             int hide=0;
@@ -453,6 +467,15 @@ int main(){
         assert(!reverse.m_waitForHide && reverse.m_curPhase==reverse.m_fromPhase);
         reverse.m_begin-=std::chrono::milliseconds(15);
         assert(reverse.Tick([](){assert(false);},false) && reverse.m_curPhase>reverse.m_fromPhase);
+        reverse.Stop();
+        // Closed again while the last frame of the opening is on its way: it folds from the straight picture.
+        assert(reverse.BeginOpen(nullptr,rest,225,1.f));
+        reverse.gpuDone=false;
+        reverse.m_begin-=std::chrono::milliseconds(400);
+        assert(reverse.Tick([](){assert(false);},false) && reverse.m_landing);
+        assert(reverse.BeginClose(nullptr,rest,225,1.f,1.f,[](){}));
+        assert(!reverse.m_landing && !reverse.m_waitForHide && reverse.m_fromPhase==0.f);
+        assert(reverse.Tick([](){assert(false);},false) && reverse.m_mode==Snapshot::Mode::Closing);
     }
     printf("Start: 17 styles x 5 snapshot states and 17 reversals passed\n");
     auto settings=[](DWORD random,DWORD mask){
