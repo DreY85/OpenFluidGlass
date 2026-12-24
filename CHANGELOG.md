@@ -53,6 +53,7 @@ Classic Glass holds the first seven styles, Fluid Collection the next four and S
 ### Settings app
 
 - The Fluid Glass tab has the two animation switches, the collection and style lists with a description of every style, a Favorites list and Random Motion.
+- The settings window closes whole. Its controls no longer disappear one by one first.
 
 ### Installer
 
